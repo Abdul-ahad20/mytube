@@ -203,4 +203,33 @@ class ExampleRobolectricTest {
         val relRanked = relatedEngine.rankRelated(activeLong, listOf(activeLong, shortClip, longVideo))
         assertEquals(listOf("long1111111"), relRanked.map { it.id })
     }
+
+    @Test
+    fun `shorts ranking boosts user interests avoids repeats and excludes long videos`() {
+        val recEngine = RecommendationEngine(database.personalizationDao(), database.watchHistoryDao())
+        val now = System.currentTimeMillis()
+        val signals = listOf(
+            InterestSignalEntity("cat:20", "category", "Gaming", 8.0, now),
+            InterestSignalEntity("ch:fav_ch", "channel", "FavGamer", 6.0, now)
+        )
+        val seenFavShort = VideoItem("short_seen1", "GTA Trick Shot", "", "fav_ch", "FavGamer", "", "", 50000, durationSeconds = 40L, categoryId = "20")
+        val freshFavShort = VideoItem("short_fresh", "GTA Speedrun Clip", "", "fav_ch", "FavGamer", "", "", 12000, durationSeconds = 55L, categoryId = "20")
+        val otherShort = VideoItem("short_other", "Random Cooking Tip", "", "ch_cook", "Cook", "", "", 900000, durationSeconds = 30L, categoryId = "26")
+        val longGaming = VideoItem("long_gaming", "Full GTA Walkthrough", "", "fav_ch", "FavGamer", "", "", 100000, durationSeconds = 600L, categoryId = "20")
+        val nonEmbeddable = VideoItem("short_block", "Blocked Short", "", "fav_ch", "FavGamer", "", "", 90000, durationSeconds = 30L, categoryId = "20", isEmbeddable = false)
+
+        val ranked = recEngine.rankShortsCandidates(
+            candidates = listOf(seenFavShort, freshFavShort, otherShort, longGaming, nonEmbeddable),
+            signals = signals,
+            blockedIds = emptySet(),
+            seenShortIds = setOf("short_seen1"),
+            recentlyWatchedIds = emptySet(),
+            nowMillis = now
+        )
+
+        assertFalse(ranked.any { it.id == "long_gaming" })
+        assertFalse(ranked.any { it.id == "short_block" })
+        assertEquals("short_fresh", ranked.first().id)
+        assertTrue(ranked.indexOfFirst { it.id == "short_fresh" } < ranked.indexOfFirst { it.id == "short_seen1" })
+    }
 }

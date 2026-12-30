@@ -52,6 +52,8 @@ class YouTubePlayerController {
         internal set
     var isTransitioning by mutableStateOf(false)
         internal set
+    var isSeeking by mutableStateOf(false)
+        internal set
     var isMuted by mutableStateOf(false)
         internal set
     var captionsEnabled by mutableStateOf(false)
@@ -82,6 +84,7 @@ class YouTubePlayerController {
     fun seekTo(seconds: Long) {
         val safe = seconds.coerceAtLeast(0L)
         currentSeconds = safe
+        isSeeking = true
         webView?.post { webView?.evaluateJavascript("window.ytSeekTo && window.ytSeekTo($safe);", null) }
     }
 
@@ -92,6 +95,7 @@ class YouTubePlayerController {
             durationSeconds.takeIf { it > 0 } ?: Long.MAX_VALUE
         )
         currentSeconds = optimisticTarget
+        isSeeking = true
         webView?.post {
             webView?.evaluateJavascript(
                 "if (window.ytSeekBy) { window.ytSeekBy($safeDelta); } else if (window.ytSeekTo) { window.ytSeekTo($optimisticTarget); }",
@@ -182,8 +186,8 @@ private class PlayerGestureFrameLayout(
     var latestOnSwipeUp: () -> Unit = onSwipeUp
     var latestOnSwipeDown: () -> Unit = onSwipeDown
 
-    private val swipeThresholdPx = 72f * context.resources.displayMetrics.density
-    private val swipeVelocityThresholdPx = 120f * context.resources.displayMetrics.density
+    private val swipeThresholdPx = 48f * context.resources.displayMetrics.density
+    private val swipeVelocityThresholdPx = 80f * context.resources.displayMetrics.density
 
     private val gestureDetector = GestureDetector(
         context,
@@ -445,16 +449,19 @@ fun YouTubeIFramePlayer(
                                         controller.hasEnded = false
                                         controller.isBuffering = false
                                         controller.isTransitioning = false
+                                        controller.isSeeking = false
                                     }
                                     2 -> { // PAUSED
                                         controller.isPlaying = false
                                         controller.isPaused = true
                                         controller.isBuffering = false
+                                        controller.isSeeking = false
                                     }
                                     3 -> controller.isBuffering = true
                                     0 -> { // ENDED
                                         controller.isPlaying = false
                                         controller.isTransitioning = false
+                                        controller.isSeeking = false
                                         if (controller.loopEnabled) {
                                             controller.hasEnded = false
                                             controller.isPaused = false
@@ -471,6 +478,7 @@ fun YouTubeIFramePlayer(
                                         controller.isReady = true
                                         controller.isBuffering = false
                                         controller.isTransitioning = false
+                                        controller.isSeeking = false
                                     }
                                 }
                             }
@@ -493,6 +501,7 @@ fun YouTubeIFramePlayer(
                                 controller.isPlaying = false
                                 controller.isBuffering = false
                                 controller.isTransitioning = false
+                                controller.isSeeking = false
                                 val msg = when (code) {
                                     2 -> "Invalid video parameter."
                                     5 -> "The embedded player ran into an error. Try retrying."

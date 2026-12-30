@@ -191,6 +191,14 @@ fun PhonePlayerScreen(
         }
     }
 
+    // Safety auto-clear so seek cover never gets stuck on slow networks
+    LaunchedEffect(controller.isSeeking, seekFeedbackVersion) {
+        if (controller.isSeeking) {
+            delay(1100)
+            controller.isSeeking = false
+        }
+    }
+
     LaunchedEffect(video.id) {
         showOverlay = true
         overlayInteractionTick++
@@ -336,21 +344,23 @@ fun PhonePlayerScreen(
                         }
                     },
                     onSwipeDown = {
-                        if (showSwipeSuggestions) {
-                            showSwipeSuggestions = false
-                            overlayInteractionTick++
-                        } else if (state.isFullscreen) {
-                            onToggleFullscreen(false)
+                        when {
+                            showSwipeSuggestions -> {
+                                showSwipeSuggestions = false
+                                overlayInteractionTick++
+                            }
+                            state.isFullscreen -> onToggleFullscreen(false)
+                            else -> onBack() // Portrait swipe-down closes player back to Search / Home / Library!
                         }
                     },
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            // 100% opaque thumbnail cover while paused, ended, switching, or loading so YouTube's
-            // internal "More videos" pause/end grid & branding NEVER appear over our player!
+            // 100% opaque thumbnail cover while paused, ended, seeking/double-tap, switching, or loading
+            // so YouTube's internal "More videos" & watermark flash NEVER show!
             androidx.compose.animation.AnimatedVisibility(
-                visible = (!controller.isReady || controller.isPaused || controller.isTransitioning || controller.hasEnded) &&
+                visible = (!controller.isReady || controller.isPaused || controller.isSeeking || seekFeedbackDelta != 0L || controller.isTransitioning || controller.hasEnded) &&
                     state.playbackError == null &&
                     video.isEmbeddable,
                 enter = fadeIn(),
@@ -443,12 +453,29 @@ fun PhonePlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                var overlayDragDown by remember { mutableFloatStateOf(0f) }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Color.Black.copy(alpha = if (controller.isPaused || controller.hasEnded) 0.45f else 0.25f)
                         )
+                        .pointerInput(state.isFullscreen, isScrubbing) {
+                            if (!state.isFullscreen && !isScrubbing) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { overlayDragDown = 0f },
+                                    onDragEnd = {
+                                        if (overlayDragDown > 140f) {
+                                            onBack()
+                                        }
+                                        overlayDragDown = 0f
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        if (dragAmount > 0f) overlayDragDown += dragAmount
+                                    }
+                                )
+                            }
+                        }
                 ) {
                     // Top Overlay Bar — Back button on left; Autoplay ON/OFF + Captions (CC) on right (exact YouTube Mobile layout!)
                     Row(

@@ -166,6 +166,8 @@ class MyTubeViewModel(
     private var searchExecJob: Job? = null
     private var relatedJob: Job? = null
     private var countdownJob: Job? = null
+    private val seenShortIds = LinkedHashSet<String>()
+    private var shortsRefreshCycle = 0
 
     val popularTopics = listOf(
         "Trending Music", "Gaming Highlights", "Latest Tech", "World News",
@@ -685,7 +687,19 @@ class MyTubeViewModel(
         }
     }
 
-    // Dedicated Shorts Feed (strictly < 5 minutes, never mixed into normal Home/Explore/Search)
+    // Dedicated Shorts Feed (strictly < 5 minutes, strongly personalized & anti-repeat)
+    fun recordShortViewed(video: VideoItem) {
+        if (!video.isShortForm) return
+        if (seenShortIds.size >= 200) {
+            val firstKey = seenShortIds.firstOrNull()
+            if (firstKey != null) seenShortIds.remove(firstKey)
+        }
+        seenShortIds.add(video.id)
+        viewModelScope.launch {
+            recEngine.recordVideoWatched(video, completionRatio = 0.8f)
+        }
+    }
+
     fun loadShortsFeed(forceRefresh: Boolean = false) {
         if (!forceRefresh && _shortsState.value is UiState.Success) return
         shortsLoadJob?.cancel()
@@ -695,39 +709,96 @@ class MyTubeViewModel(
             val savedIds = libraryRepo.savedIdsFlow.first() + savedVideos.value.map { it.id }.toSet()
             val likedIds = libraryRepo.likedIdsFlow.first()
             val blocked = libraryRepo.blockedIdsFlow.first()
+            val recentWatchedIds = watchHistory.value.take(25).map { it.video.id }.toSet()
+            val selectedInterests = settings.value.selectedInterests
 
-            val cachedShorts = youTubeRepo.getCachedPool(240)
-                .filter { it.isShortForm && it.isEmbeddable && !blocked.contains(it.id) }
+            // Build personalized Shorts queries from user's real watch history, selected interests & recent searches
+            val summary = personalizationSummary.value
+            val querySeeds = buildList {
+                summary.topCategories.take(2).forEach { (label, _) ->
+                    add("$label #shorts")
+                }
+                summary.topChannels.firstOrNull()?.let { (ch, _) ->
+                    add("$ch #shorts")
+                }
+                searchHistory.value.take(2).forEach { item ->
+                    if (item.query.isNotBlank()) add("${item.query} #shorts")
+                }
+                selectedInterests.take(2).forEach { id ->
+                    VideoCategory.entries.firstOrNull { it.id == id }?.let { add("${it.label} #shorts") }
+                }
+                add("#shorts trending")
+                add("viral funny moments #shorts")
+                add("highlights amazing #shorts")
+            }.map { it.trim() }.distinct()
 
-            val remoteRes = youTubeRepo.searchVideos(
-                query = "#shorts trending",
-                filters = SearchFilters(
-                    order = SearchSortOrder.RELEVANCE,
-                    duration = SearchDurationFilter.SHORT
-                ),
-                regionCode = region,
-                maxResults = 25,
-                forceRefresh = forceRefresh
-            )
+            val primaryIdx = shortsRefreshCycle % querySeeds.size
+            val secondaryIdx = (shortsRefreshCycle + 1) % querySeeds.size
+            shortsRefreshCycle++
 
-            val remoteShorts = when (remoteRes) {
-                is ApiResult.Success -> remoteRes.data.videos
-                    .filter { it.isShortForm && it.isEmbeddable && !blocked.contains(it.id) }
-                is ApiResult.Failure -> emptyList()
-            }
+            val q1 = querySeeds[primaryIdx]
+            val q2 = querySeeds[secondaryIdx]
 
-            val merged = (remoteShorts + cachedShorts)
-                .distinctBy { it.id }
-                .map { v ->
-                    v.copy(
-                        isSaved = savedIds.contains(v.id),
-                        isLiked = likedIds.contains(v.id)
+            val (res1, res2) = coroutineScope {
+                val d1 = async {
+                    youTubeRepo.searchVideos(
+                        query = q1,
+                        filters = SearchFilters(
+                            order = if (shortsRefreshCycle % 2 == 0) SearchSortOrder.DATE else SearchSortOrder.RELEVANCE,
+                            duration = SearchDurationFilter.SHORT
+                        ),
+                        regionCode = region,
+                        maxResults = 20,
+                        forceRefresh = forceRefresh
                     )
                 }
+                val d2 = async {
+                    if (q2 != q1) {
+                        youTubeRepo.searchVideos(
+                            query = q2,
+                            filters = SearchFilters(
+                                order = SearchSortOrder.RELEVANCE,
+                                duration = SearchDurationFilter.SHORT
+                            ),
+                            regionCode = region,
+                            maxResults = 16,
+                            forceRefresh = forceRefresh
+                        )
+                    } else null
+                }
+                d1.await() to d2.await()
+            }
+
+            val remoteShorts = buildList {
+                (res1 as? ApiResult.Success)?.data?.videos?.let(::addAll)
+                (res2 as? ApiResult.Success)?.data?.videos?.let(::addAll)
+            }
+
+            val cachedShorts = youTubeRepo.getCachedPool(280)
+            val combinedCandidates = (remoteShorts + cachedShorts).distinctBy { it.id }
+
+            // If user already watched every single eligible short in pool, reset seen set to keep feed alive
+            val eligibleCount = combinedCandidates.count { it.isShortForm && it.isEmbeddable && !blocked.contains(it.id) }
+            if (eligibleCount > 0 && seenShortIds.size >= eligibleCount) {
+                seenShortIds.clear()
+            }
+
+            val ranked = recEngine.rankShortsForUser(
+                candidates = combinedCandidates,
+                seenShortIds = seenShortIds,
+                recentlyWatchedIds = recentWatchedIds,
+                selectedInterestIds = selectedInterests,
+                maxItems = 30
+            ).map { v ->
+                v.copy(
+                    isSaved = savedIds.contains(v.id),
+                    isLiked = likedIds.contains(v.id)
+                )
+            }
 
             _shortsState.value = when {
-                merged.isNotEmpty() -> UiState.Success(merged, fromCache = remoteShorts.isEmpty())
-                remoteRes is ApiResult.Failure -> UiState.Error(remoteRes.error)
+                ranked.isNotEmpty() -> UiState.Success(ranked, fromCache = remoteShorts.isEmpty())
+                res1 is ApiResult.Failure -> UiState.Error(res1.error)
                 else -> UiState.Error(AppError.EmptyResults)
             }
         }

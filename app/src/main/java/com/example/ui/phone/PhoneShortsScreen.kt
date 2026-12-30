@@ -84,6 +84,7 @@ fun PhoneShortsScreen(
     onShare: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
     onOpenLibrary: () -> Unit,
+    onShortViewed: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -182,7 +183,7 @@ fun PhoneShortsScreen(
                 val pagerState = rememberPagerState(pageCount = { shorts.size })
                 val activeVideo = shorts.getOrNull(pagerState.settledPage) ?: shorts.first()
 
-                // Prefetch next 2 Shorts thumbnails so swiping never flashes blank
+                // Prefetch next 2 Shorts thumbnails & learn taste after user lingers 1.5s on a Short
                 LaunchedEffect(pagerState.settledPage, shorts.size) {
                     for (offset in 1..2) {
                         val next = shorts.getOrNull(pagerState.settledPage + offset) ?: continue
@@ -194,6 +195,8 @@ fun PhoneShortsScreen(
                             )
                         }
                     }
+                    kotlinx.coroutines.delay(1500)
+                    onShortViewed(activeVideo)
                 }
 
                 // Persistent single WebView behind the pager UI — NEVER torn down while swiping!

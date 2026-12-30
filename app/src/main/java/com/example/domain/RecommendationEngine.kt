@@ -100,6 +100,85 @@ class RecommendationEngine(
         )
     }
 
+    suspend fun rankShortsForUser(
+        candidates: List<VideoItem>,
+        seenShortIds: Set<String>,
+        recentlyWatchedIds: Set<String>,
+        selectedInterestIds: Set<String> = emptySet(),
+        maxItems: Int = 30
+    ): List<VideoItem> {
+        val signals = personalizationDao.getSignalsSnapshot()
+        val blocked = personalizationDao.getBlockedVideoIds().toSet()
+        return rankShortsCandidates(
+            candidates = candidates,
+            signals = signals,
+            blockedIds = blocked,
+            seenShortIds = seenShortIds,
+            recentlyWatchedIds = recentlyWatchedIds,
+            selectedInterestIds = selectedInterestIds,
+            maxItems = maxItems
+        )
+    }
+
+    fun rankShortsCandidates(
+        candidates: List<VideoItem>,
+        signals: List<InterestSignalEntity>,
+        blockedIds: Set<String>,
+        seenShortIds: Set<String>,
+        recentlyWatchedIds: Set<String>,
+        selectedInterestIds: Set<String> = emptySet(),
+        maxItems: Int = 30,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<VideoItem> {
+        val eligible = candidates
+            .distinctBy { it.id }
+            .filter { it.isShortForm && it.isEmbeddable && !blockedIds.contains(it.id) }
+        if (eligible.isEmpty()) return emptyList()
+
+        val catWeights = mutableMapOf<String, Double>()
+        val channelWeights = mutableMapOf<String, Double>()
+        val topicWeights = mutableMapOf<String, Double>()
+        signals.forEach { sig ->
+            val decayed = decayedScore(sig.score, sig.updatedAt, nowMillis)
+            when (sig.type) {
+                "category" -> catWeights[sig.key.removePrefix("cat:")] = decayed
+                "channel" -> channelWeights[sig.key.removePrefix("ch:")] = decayed
+                "topic", "search_topic" -> {
+                    val clean = sig.key.removePrefix("topic:").removePrefix("search:")
+                    topicWeights[clean] = (topicWeights[clean] ?: 0.0) + decayed
+                }
+            }
+        }
+        val selectedYoutubeCatIds = selectedInterestIds
+            .mapNotNull { id -> VideoCategory.entries.firstOrNull { it.id == id }?.youtubeCategoryId }
+            .toSet()
+
+        val scored = eligible.map { video ->
+            val catScore = (catWeights[video.categoryId] ?: 0.0) * 4.2
+            val chScore = (channelWeights[video.channelId] ?: 0.0) * 3.5
+            val interestBonus = if (selectedYoutubeCatIds.contains(video.categoryId)) 7.0 else 0.0
+            val topics = TopicExtractor.extractKeyTopics(video.title, video.tags, video.description, maxTopics = 8)
+            val topicScore = topics.sumOf { topicWeights[it] ?: 0.0 } * 2.2
+            val popularityBonus = video.viewCount?.let { ln((it + 10).toDouble()) * 0.14 } ?: 0.0
+            val seenPenalty = if (seenShortIds.contains(video.id)) -14.0 else 0.0
+            val watchedPenalty = if (recentlyWatchedIds.contains(video.id)) -7.0 else 0.0
+            video to (catScore + chScore + interestBonus + topicScore + popularityBonus + seenPenalty + watchedPenalty)
+        }.sortedByDescending { it.second }
+
+        val result = mutableListOf<VideoItem>()
+        val channelCounts = mutableMapOf<String, Int>()
+        val remaining = scored.toMutableList()
+        while (result.size < maxItems && remaining.isNotEmpty()) {
+            val pickIdx = remaining.indexOfFirst { (v, _) ->
+                (channelCounts[v.channelId] ?: 0) < 2
+            }.takeIf { it >= 0 } ?: 0
+            val picked = remaining.removeAt(pickIdx).first
+            result.add(picked)
+            channelCounts[picked.channelId] = (channelCounts[picked.channelId] ?: 0) + 1
+        }
+        return result
+    }
+
     fun rankCandidates(
         candidates: List<VideoItem>,
         signals: List<InterestSignalEntity>,

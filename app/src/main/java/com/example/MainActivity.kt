@@ -428,7 +428,8 @@ private fun AuthenticatedMyTubeApp(
                                     onSaveToggle = viewModel::toggleSaveVideo,
                                     onShare = shareVideo,
                                     onOpenInYouTube = openInYouTube,
-                                    onOpenLibrary = { openLibraryAt(LibraryTab.SAVED) }
+                                    onOpenLibrary = { openLibraryAt(LibraryTab.SAVED) },
+                                    onShortViewed = viewModel::recordShortViewed
                                 )
                                 PhoneTab.SEARCH -> PhoneSearchScreen(
                                     state = searchState,
