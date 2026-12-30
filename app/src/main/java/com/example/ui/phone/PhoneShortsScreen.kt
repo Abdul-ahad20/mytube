@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ClosedCaption
@@ -33,14 +34,23 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -64,7 +74,7 @@ import com.example.ui.components.YouTubeIFramePlayer
 import com.example.ui.components.YouTubePlayerController
 import com.example.ui.theme.MyTubeRed
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneShortsScreen(
     shortsState: UiState<List<VideoItem>>,
@@ -79,6 +89,57 @@ fun PhoneShortsScreen(
     val context = LocalContext.current
     // Single warm player instance reused across ALL Shorts swipes for instant ~250ms transitions!
     val sharedController = remember { YouTubePlayerController() }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
+    if (showSettingsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val speedOptions = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Shorts Settings",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Playback Speed",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    speedOptions.forEach { rate ->
+                        FilterChip(
+                            selected = sharedController.playbackSpeed == rate,
+                            onClick = { sharedController.setPlaybackRate(rate) },
+                            label = { Text(if (rate == 1f) "1x" else "${rate}x") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MyTubeRed.copy(alpha = 0.22f),
+                                selectedLabelColor = MyTubeRed
+                            )
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Captions (CC)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Switch(checked = sharedController.captionsEnabled, onCheckedChange = { sharedController.toggleCaptions() })
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (shortsState is UiState.Idle) {
@@ -152,7 +213,7 @@ fun PhoneShortsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = if (pagerState.isScrollInProgress || !sharedController.isReady || sharedController.isTransitioning) 0f else 1f
+                                alpha = if (pagerState.isScrollInProgress || !sharedController.isReady || sharedController.isTransitioning || sharedController.isPaused) 0f else 1f
                             }
                     )
                 }
@@ -166,7 +227,8 @@ fun PhoneShortsScreen(
                     val showThumbnail = pagerState.isScrollInProgress ||
                         pagerState.settledPage != page ||
                         !sharedController.isReady ||
-                        sharedController.isTransitioning
+                        sharedController.isTransitioning ||
+                        sharedController.isPaused
                     ShortVideoOverlayPage(
                         video = video,
                         showThumbnail = showThumbnail,
@@ -239,6 +301,16 @@ fun PhoneShortsScreen(
                         imageVector = if (sharedController.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
                         contentDescription = if (sharedController.captionsEnabled) "Turn off captions" else "Turn on captions",
                         tint = if (sharedController.captionsEnabled) MyTubeRed else Color.White
+                    )
+                }
+                IconButton(
+                    onClick = { showSettingsSheet = true },
+                    modifier = Modifier.testTag("shorts_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = "Shorts settings",
+                        tint = Color.White
                     )
                 }
                 IconButton(

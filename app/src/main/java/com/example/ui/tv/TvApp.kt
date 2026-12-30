@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -97,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.core.model.AppSettings
 import com.example.core.model.InterfaceMode
 import com.example.core.model.LibraryTab
@@ -867,8 +869,49 @@ private fun TvPlayerScreen(
     // Reuse ONE warm controller/WebView across TV video switches for instant playback!
     val controller = remember { YouTubePlayerController() }
     var showSuggestionsTray by remember(video.id) { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     val firstSuggestionFocus = remember(video.id) { FocusRequester() }
     val playFocus = remember(video.id) { FocusRequester() }
+
+    if (showSettingsDialog) {
+        val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("Playback Settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Speed", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(speeds, key = { "tv_spd_$it" }) { rate ->
+                            val selected = controller.playbackSpeed == rate
+                            OutlinedButton(
+                                onClick = { controller.setPlaybackRate(rate) },
+                                border = BorderStroke(1.dp, if (selected) MyTubeRed else MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = if (rate == 1f) "1x" else "${rate}x",
+                                    color = if (selected) MyTubeRed else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Loop Video")
+                        OutlinedButton(onClick = { controller.toggleLoop() }) {
+                            Text(if (controller.loopEnabled) "ON" else "OFF")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("Done") }
+            }
+        )
+    }
 
     // Automatically open MyTube's Up Next / More Videos tray when the video ends or pauses
     LaunchedEffect(controller.hasEnded) {
@@ -975,7 +1018,7 @@ private fun TvPlayerScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open in YouTube")
+                        Text("Watch externally")
                     }
                 }
             }
@@ -992,6 +1035,20 @@ private fun TvPlayerScreen(
                 onSwipeDown = { showSuggestionsTray = false },
                 modifier = Modifier.fillMaxSize()
             )
+            // Opaque thumbnail cover when paused/ended/switching so YouTube's More Videos grid never appears
+            AnimatedVisibility(
+                visible = !controller.isReady || controller.isPaused || controller.isTransitioning || controller.hasEnded,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                coil.compose.AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (controller.isBuffering && state.playbackError == null && video.isEmbeddable) {
@@ -1112,6 +1169,13 @@ private fun TvPlayerScreen(
                                 if (controller.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
                                 contentDescription = "Captions",
                                 tint = if (controller.captionsEnabled) MyTubeRed else Color.White
+                            )
+                        }
+                        OutlinedButton(onClick = { showSettingsDialog = true }) {
+                            Icon(
+                                Icons.Filled.Settings,
+                                contentDescription = "Playback settings",
+                                tint = Color.White
                             )
                         }
                         OutlinedButton(onClick = { onLikeToggle(video) }) {

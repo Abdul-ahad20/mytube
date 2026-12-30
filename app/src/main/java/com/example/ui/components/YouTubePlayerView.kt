@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,12 @@ class YouTubePlayerController {
     var isMuted by mutableStateOf(false)
         internal set
     var captionsEnabled by mutableStateOf(false)
+        internal set
+    var playbackSpeed by mutableFloatStateOf(1f)
+        internal set
+    var videoQuality by mutableStateOf("auto")
+        internal set
+    var loopEnabled by mutableStateOf(false)
         internal set
     var currentSeconds by mutableLongStateOf(0L)
         internal set
@@ -120,6 +127,27 @@ class YouTubePlayerController {
                 null
             )
         }
+    }
+
+    fun setPlaybackRate(rate: Float) {
+        val safe = rate.coerceIn(0.25f, 2.0f)
+        playbackSpeed = safe
+        webView?.post {
+            webView?.evaluateJavascript("window.ytSetPlaybackRate && window.ytSetPlaybackRate($safe);", null)
+        }
+    }
+
+    fun setQuality(quality: String) {
+        val allowed = setOf("auto", "small", "medium", "large", "hd720", "hd1080")
+        val safe = if (quality in allowed) quality else "auto"
+        videoQuality = safe
+        webView?.post {
+            webView?.evaluateJavascript("window.ytSetQuality && window.ytSetQuality('$safe');", null)
+        }
+    }
+
+    fun toggleLoop() {
+        loopEnabled = !loopEnabled
     }
 
     fun toggleMute() {
@@ -426,11 +454,18 @@ fun YouTubeIFramePlayer(
                                     3 -> controller.isBuffering = true
                                     0 -> { // ENDED
                                         controller.isPlaying = false
-                                        controller.isPaused = false
-                                        controller.hasEnded = true
-                                        controller.isBuffering = false
                                         controller.isTransitioning = false
-                                        latestOnEnded()
+                                        if (controller.loopEnabled) {
+                                            controller.hasEnded = false
+                                            controller.isPaused = false
+                                            controller.seekTo(0L)
+                                            controller.play()
+                                        } else {
+                                            controller.isPaused = false
+                                            controller.hasEnded = true
+                                            controller.isBuffering = false
+                                            latestOnEnded()
+                                        }
                                     }
                                     5 -> { // CUED
                                         controller.isReady = true
@@ -617,6 +652,8 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
             var playerReady = false;
             var pendingLoad = null;
             var captionsOn = false;
+            var currentRate = 1;
+            var currentQuality = 'auto';
             var progressTimer = null;
             var readyTimer = setTimeout(function() {
               if (!playerReady && window.MyTubeBridge) {
@@ -656,8 +693,27 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
               } catch (_) {}
             }
 
+            function applyRate(rate) {
+              currentRate = Number(rate) || 1;
+              try {
+                if (player && playerReady && player.setPlaybackRate) {
+                  player.setPlaybackRate(currentRate);
+                }
+              } catch (_) {}
+            }
+
+            function applyQuality(q) {
+              currentQuality = q || 'auto';
+              try {
+                if (player && playerReady && player.setPlaybackQuality) {
+                  player.setPlaybackQuality(currentQuality === 'auto' ? 'default' : currentQuality);
+                }
+              } catch (_) {}
+            }
+
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
+                host: 'https://www.youtube-nocookie.com',
                 videoId: '$videoId',
                 playerVars: {
                   autoplay: 1,
@@ -686,6 +742,8 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                     var dur = (e.target && e.target.getDuration) ? e.target.getDuration() : 0;
                     if (window.MyTubeBridge) MyTubeBridge.onPlayerReady(dur || 0);
                     if (captionsOn) applyCaptions(true);
+                    if (currentRate !== 1) applyRate(currentRate);
+                    if (currentQuality !== 'auto') applyQuality(currentQuality);
                     clearProgressTimer();
                     progressTimer = setInterval(function() {
                       try {
@@ -699,8 +757,10 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                   },
                   'onStateChange': function(e) {
                     clearReadyTimer();
-                    if (e.data === 1 && captionsOn) {
-                      setTimeout(function() { applyCaptions(true); }, 350);
+                    if (e.data === 1) {
+                      if (captionsOn) setTimeout(function() { applyCaptions(true); }, 350);
+                      if (currentRate !== 1) applyRate(currentRate);
+                      if (currentQuality !== 'auto') applyQuality(currentQuality);
                     }
                     if (window.MyTubeBridge) MyTubeBridge.onStateChange(e.data);
                   },
@@ -722,6 +782,8 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
               } catch (_) {}
             };
             window.ytSetCaptions = applyCaptions;
+            window.ytSetPlaybackRate = applyRate;
+            window.ytSetQuality = applyQuality;
             window.ytPlay = function() { try { if (player && player.playVideo) player.playVideo(); } catch (_) {} };
             window.ytPause = function() { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {} };
             window.ytSeekTo = function(sec) { try { if (player && player.seekTo) player.seekTo(sec, true); } catch (_) {} };

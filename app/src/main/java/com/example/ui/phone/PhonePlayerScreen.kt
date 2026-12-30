@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ClosedCaption
@@ -58,16 +59,22 @@ import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -111,6 +118,7 @@ import com.example.ui.theme.MyTubeRed
 import com.example.ui.theme.VerifiedBlue
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhonePlayerScreen(
     state: PlayerUiState,
@@ -147,6 +155,16 @@ fun PhonePlayerScreen(
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
+    if (showSettingsSheet) {
+        PlayerSettingsSheet(
+            controller = controller,
+            autoplayEnabled = state.autoplayEnabled,
+            onToggleAutoplay = onToggleAutoplay,
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
 
     // Prefetch thumbnails of top related videos for zero-flicker instant transitions
     LaunchedEffect(state.relatedVideos) {
@@ -329,19 +347,24 @@ fun PhonePlayerScreen(
                 )
             }
 
-            // Smooth thumbnail cover while buffering/switching so there is ZERO black or stale-frame flash
+            // 100% opaque thumbnail cover while paused, ended, switching, or loading so YouTube's
+            // internal "More videos" pause/end grid & branding NEVER appear over our player!
             androidx.compose.animation.AnimatedVisibility(
-                visible = (!controller.isReady || controller.isTransitioning || controller.hasEnded) && state.playbackError == null && video.isEmbeddable,
+                visible = (!controller.isReady || controller.isPaused || controller.isTransitioning || controller.hasEnded) &&
+                    state.playbackError == null &&
+                    video.isEmbeddable,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    AsyncImage(
+                        model = video.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Clean buffering spinner
@@ -489,7 +512,21 @@ fun PhonePlayerScreen(
                                 imageVector = if (controller.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
                                 contentDescription = if (controller.captionsEnabled) "Turn off captions" else "Turn on captions",
                                 tint = if (controller.captionsEnabled) MyTubeRed else Color.White,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                showSettingsSheet = true
+                                overlayInteractionTick++
+                            },
+                            modifier = Modifier.testTag("player_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Playback settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -1095,5 +1132,131 @@ private fun ActionPill(
                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onBackground
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerSettingsSheet(
+    controller: YouTubePlayerController,
+    autoplayEnabled: Boolean,
+    onToggleAutoplay: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val speedOptions = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+    val qualityOptions = listOf(
+        "auto" to "Auto",
+        "small" to "240p",
+        "medium" to "360p",
+        "large" to "480p",
+        "hd720" to "720p HD",
+        "hd1080" to "1080p FHD"
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Playback Settings",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            // Playback Speed
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Playback Speed (${if (controller.playbackSpeed == 1f) "Normal" else "${controller.playbackSpeed}x"})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(speedOptions, key = { "spd_$it" }) { rate ->
+                        FilterChip(
+                            selected = controller.playbackSpeed == rate,
+                            onClick = { controller.setPlaybackRate(rate) },
+                            label = { Text(if (rate == 1f) "Normal" else "${rate}x") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MyTubeRed.copy(alpha = 0.22f),
+                                selectedLabelColor = MyTubeRed
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Video Quality
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Video Quality",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(qualityOptions, key = { "q_${it.first}" }) { (key, label) ->
+                        FilterChip(
+                            selected = controller.videoQuality == key,
+                            onClick = { controller.setQuality(key) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MyTubeRed.copy(alpha = 0.22f),
+                                selectedLabelColor = MyTubeRed
+                            )
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Toggle Rows
+            SettingsToggleRow(
+                label = "Captions (CC)",
+                checked = controller.captionsEnabled,
+                onCheckedChange = { controller.toggleCaptions() }
+            )
+            SettingsToggleRow(
+                label = "Autoplay Next Video",
+                checked = autoplayEnabled,
+                onCheckedChange = onToggleAutoplay
+            )
+            SettingsToggleRow(
+                label = "Loop Current Video",
+                checked = controller.loopEnabled,
+                onCheckedChange = { controller.toggleLoop() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
