@@ -116,13 +116,14 @@ object FormatUtils {
 }
 
 object DeviceUtils {
+    @Suppress("DEPRECATION")
     fun isTelevisionDevice(context: Context): Boolean {
         val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
             return true
         }
         val pm = context.packageManager
-        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
-            !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
     }
 }

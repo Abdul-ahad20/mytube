@@ -186,14 +186,22 @@ private class PlayerGestureFrameLayout(
     var latestOnSwipeUp: () -> Unit = onSwipeUp
     var latestOnSwipeDown: () -> Unit = onSwipeDown
 
-    private val swipeThresholdPx = 48f * context.resources.displayMetrics.density
-    private val swipeVelocityThresholdPx = 80f * context.resources.displayMetrics.density
+    private val density = context.resources.displayMetrics.density
+    private val swipeThresholdPx = 36f * density
+    private val dragThresholdPx = 50f * density
+    private val swipeVelocityThresholdPx = 65f * density
+
+    private var downX = 0f
+    private var downY = 0f
+    private var dragTriggered = false
 
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                latestOnSingleTap()
+                if (!dragTriggered) {
+                    latestOnSingleTap()
+                }
                 return true
             }
 
@@ -214,14 +222,15 @@ private class PlayerGestureFrameLayout(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (e1 == null) return false
+                if (e1 == null || dragTriggered) return false
                 val diffY = e2.y - e1.y
                 val diffX = e2.x - e1.x
-                val isVertical = kotlin.math.abs(diffY) > kotlin.math.abs(diffX) * 1.35f
+                val isVertical = kotlin.math.abs(diffY) > kotlin.math.abs(diffX) * 1.15f
                 if (isVertical &&
                     kotlin.math.abs(diffY) > swipeThresholdPx &&
                     kotlin.math.abs(velocityY) > swipeVelocityThresholdPx
                 ) {
+                    dragTriggered = true
                     if (diffY < 0f) latestOnSwipeUp() else latestOnSwipeDown()
                     return true
                 }
@@ -235,6 +244,24 @@ private class PlayerGestureFrameLayout(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                dragTriggered = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragTriggered) {
+                    val diffY = event.y - downY
+                    val diffX = event.x - downX
+                    val isVertical = kotlin.math.abs(diffY) > kotlin.math.abs(diffX) * 1.25f
+                    if (isVertical && kotlin.math.abs(diffY) > dragThresholdPx) {
+                        dragTriggered = true
+                        if (diffY < 0f) latestOnSwipeUp() else latestOnSwipeDown()
+                    }
+                }
+            }
+        }
         gestureDetector.onTouchEvent(event)
         return true
     }
@@ -407,14 +434,14 @@ fun YouTubeIFramePlayer(
                     javaScriptEnabled = true
                     javaScriptCanOpenWindowsAutomatically = false
                     domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
+                    runCatching { mediaPlaybackRequiresUserGesture = false }
                     loadWithOverviewMode = true
                     useWideViewPort = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    runCatching { mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW }
                     allowFileAccess = false
                     allowContentAccess = false
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        safeBrowsingEnabled = true
+                        runCatching { safeBrowsingEnabled = true }
                     }
                     cacheMode = WebSettings.LOAD_DEFAULT
                     setSupportZoom(false)
@@ -643,7 +670,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
           <link rel="preconnect" href="https://i.ytimg.com">
           <style>
             html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-            #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+            #player, iframe { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
           </style>
         </head>
         <body>
@@ -699,7 +726,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                   if (player.setOption) player.setOption('captions', 'track', {});
                   if (player.unloadModule) player.unloadModule('captions');
                 }
-              } catch (_) {}
+              } catch (e) {}
             }
 
             function applyRate(rate) {
@@ -708,7 +735,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                 if (player && playerReady && player.setPlaybackRate) {
                   player.setPlaybackRate(currentRate);
                 }
-              } catch (_) {}
+              } catch (e) {}
             }
 
             function applyQuality(q) {
@@ -717,7 +744,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                 if (player && playerReady && player.setPlaybackQuality) {
                   player.setPlaybackQuality(currentQuality === 'auto' ? 'default' : currentQuality);
                 }
-              } catch (_) {}
+              } catch (e) {}
             }
 
             function onYouTubeIframeAPIReady() {
@@ -761,7 +788,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                             MyTubeBridge.onTimeUpdate(player.getCurrentTime() || 0, player.getDuration() || 0);
                           }
                         }
-                      } catch (_) {}
+                      } catch (e) {}
                     }, 1000);
                   },
                   'onStateChange': function(e) {
@@ -788,14 +815,14 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                 } else {
                   pendingLoad = { id: id, start: startSec || 0 };
                 }
-              } catch (_) {}
+              } catch (e) {}
             };
             window.ytSetCaptions = applyCaptions;
             window.ytSetPlaybackRate = applyRate;
             window.ytSetQuality = applyQuality;
-            window.ytPlay = function() { try { if (player && player.playVideo) player.playVideo(); } catch (_) {} };
-            window.ytPause = function() { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {} };
-            window.ytSeekTo = function(sec) { try { if (player && player.seekTo) player.seekTo(sec, true); } catch (_) {} };
+            window.ytPlay = function() { try { if (player && player.playVideo) player.playVideo(); } catch (e) {} };
+            window.ytPause = function() { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) {} };
+            window.ytSeekTo = function(sec) { try { if (player && player.seekTo) player.seekTo(sec, true); } catch (e) {} };
             window.ytSeekBy = function(delta) {
               try {
                 if (player && player.getCurrentTime && player.seekTo) {
@@ -806,16 +833,16 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                   player.seekTo(target, true);
                   if (window.MyTubeBridge) MyTubeBridge.onTimeUpdate(target, dur);
                 }
-              } catch (_) {}
+              } catch (e) {}
             };
-            window.ytMute = function() { try { if (player && player.mute) player.mute(); } catch (_) {} };
-            window.ytUnmute = function() { try { if (player && player.unMute) player.unMute(); } catch (_) {} };
-            window.ytSetVolume = function(v) { try { if (player && player.setVolume) player.setVolume(v); } catch (_) {} };
+            window.ytMute = function() { try { if (player && player.mute) player.mute(); } catch (e) {} };
+            window.ytUnmute = function() { try { if (player && player.unMute) player.unMute(); } catch (e) {} };
+            window.ytSetVolume = function(v) { try { if (player && player.setVolume) player.setVolume(v); } catch (e) {} };
             window.ytDestroy = function() {
               clearProgressTimer();
               playerReady = false;
-              try { if (player && player.stopVideo) player.stopVideo(); } catch (_) {}
-              try { if (player && player.destroy) player.destroy(); } catch (_) {}
+              try { if (player && player.stopVideo) player.stopVideo(); } catch (e) {}
+              try { if (player && player.destroy) player.destroy(); } catch (e) {}
               player = null;
             };
           </script>

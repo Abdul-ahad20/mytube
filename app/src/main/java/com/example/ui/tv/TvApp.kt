@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -73,8 +75,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,12 +98,18 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.core.model.AppSettings
 import com.example.core.model.InterfaceMode
 import com.example.core.model.LibraryTab
@@ -112,6 +123,7 @@ import com.example.core.model.WatchHistorySummary
 import com.example.ui.HomeUiState
 import com.example.ui.PlayerUiState
 import com.example.ui.SearchUiState
+import com.example.ui.auth.findActivity
 import com.example.ui.components.EmptyArtState
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.MyTubeBrandMark
@@ -124,6 +136,7 @@ import com.example.ui.phone.PhoneProfileScreen
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.MyTubeRed
 import com.example.ui.theme.MyTubeRedBright
+import kotlinx.coroutines.delay
 
 enum class TvDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Home),
@@ -213,42 +226,7 @@ fun TvMyTubeApp(
             .background(MaterialTheme.colorScheme.background)
             .testTag("tv_root_layout")
     ) {
-        // Left TV D-pad Navigation Rail
-        Column(
-            modifier = Modifier
-                .width(210.dp)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 16.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            MyTubeBrandMark(showTagline = true, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
-            Spacer(modifier = Modifier.height(12.dp))
-            TvDestination.entries.forEach { dest ->
-                TvNavRailItem(
-                    dest = dest,
-                    selected = currentDest == dest,
-                    onClick = { currentDest = dest }
-                )
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onInterfaceModeChange(InterfaceMode.PHONE) }
-            ) {
-                Text(
-                    text = "Switch to Phone View",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                )
-            }
-        }
-
+        // Main Video Content Stage (Left / Center — videos front and center!)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -321,6 +299,54 @@ fun TvMyTubeApp(
                 }
             }
         }
+
+        // Subtle divider separating content stage from the right-side TV navigation bar
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.outlineVariant)
+        )
+
+        // Right-Side TV D-pad Navigation Rail
+        Column(
+            modifier = Modifier
+                .width(216.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .testTag("tv_right_nav_rail"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MyTubeBrandMark(showTagline = true, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            TvDestination.entries.forEach { dest ->
+                TvNavRailItem(
+                    dest = dest,
+                    selected = currentDest == dest,
+                    onClick = { currentDest = dest }
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            var switchFocused by remember { mutableStateOf(false) }
+            Surface(
+                onClick = { onInterfaceModeChange(InterfaceMode.PHONE) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (switchFocused) MyTubeRed else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = if (switchFocused) BorderStroke(2.dp, Color.White) else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { switchFocused = it.isFocused }
+                    .testTag("tv_switch_to_phone_button")
+            ) {
+                Text(
+                    text = "Switch to Phone View",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (switchFocused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                )
+            }
+        }
     }
 }
 
@@ -342,33 +368,30 @@ private fun TvNavRailItem(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Row(
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = if (focused) BorderStroke(2.dp, Color.White) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .onKeyEvent {
-                if (it.type == KeyEventType.KeyUp && (it.key == Key.DirectionCenter || it.key == Key.Enter)) {
-                    onClick()
-                    true
-                } else false
-            }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .testTag("tv_nav_${dest.name.lowercase()}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .testTag("tv_nav_${dest.name.lowercase()}")
     ) {
-        Icon(dest.icon, contentDescription = dest.label, tint = fg, modifier = Modifier.size(22.dp))
-        Text(
-            text = dest.label,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = fg
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(dest.icon, contentDescription = dest.label, tint = fg, modifier = Modifier.size(22.dp))
+            Text(
+                text = dest.label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = fg
+            )
+        }
     }
 }
 
@@ -457,7 +480,6 @@ private fun TvExploreContent(
                     border = if (focused) BorderStroke(2.dp, Color.White) else null,
                     modifier = Modifier
                         .onFocusChanged { focused = it.isFocused }
-                        .focusable()
                         .clickable { onCategorySelected(cat, false) }
                 ) {
                     Text(
@@ -804,13 +826,6 @@ private fun TvVideoCard(
                 scaleY = scale
             }
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .onKeyEvent {
-                if (it.type == KeyEventType.KeyUp && (it.key == Key.DirectionCenter || it.key == Key.Enter)) {
-                    onClick()
-                    true
-                } else false
-            }
             .clip(RoundedCornerShape(16.dp))
             .border(
                 width = if (focused) 2.5.dp else 1.dp,
@@ -820,6 +835,7 @@ private fun TvVideoCard(
             .background(if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(if (focused) 8.dp else 0.dp)
+            .testTag("tv_video_card_${video.id}")
     ) {
         VideoThumbnailBox(
             video = video,
@@ -866,12 +882,62 @@ private fun TvPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val video = state.activeVideo ?: return
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     // Reuse ONE warm controller/WebView across TV video switches for instant playback!
     val controller = remember { YouTubePlayerController() }
     var showSuggestionsTray by remember(video.id) { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var seekFeedbackDelta by remember { mutableLongStateOf(0L) }
+    var seekFeedbackVersion by remember { mutableIntStateOf(0) }
+    val rootFocus = remember { FocusRequester() }
     val firstSuggestionFocus = remember(video.id) { FocusRequester() }
     val playFocus = remember(video.id) { FocusRequester() }
+
+    val triggerSeekFeedback: (Long) -> Unit = { delta ->
+        val sameDir = (seekFeedbackDelta < 0L && delta < 0L) || (seekFeedbackDelta > 0L && delta > 0L)
+        seekFeedbackDelta = if (sameDir) seekFeedbackDelta + delta else delta
+        seekFeedbackVersion++
+    }
+
+    // Keep TV player edge-to-edge immersive while watching
+    DisposableEffect(activity) {
+        if (activity != null) {
+            val insetsController = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (activity != null) {
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // Prefetch thumbnails of top related videos for instant switching on TV
+    LaunchedEffect(state.relatedVideos) {
+        state.relatedVideos.take(4).forEach { rel ->
+            if (rel.thumbnailUrl.isNotBlank()) {
+                val req = ImageRequest.Builder(context).data(rel.thumbnailUrl).build()
+                context.imageLoader.enqueue(req)
+            }
+        }
+    }
+
+    LaunchedEffect(seekFeedbackVersion) {
+        if (seekFeedbackDelta != 0L) {
+            delay(850)
+            seekFeedbackDelta = 0L
+        }
+    }
+
+    LaunchedEffect(controller.isSeeking, seekFeedbackVersion) {
+        if (controller.isSeeking) {
+            delay(1100)
+            controller.isSeeking = false
+        }
+    }
 
     if (showSettingsDialog) {
         val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
@@ -913,7 +979,7 @@ private fun TvPlayerScreen(
         )
     }
 
-    // Automatically open MyTube's Up Next / More Videos tray when the video ends or pauses
+    // Automatically open MyTube's Up Next / More Videos tray when the video ends
     LaunchedEffect(controller.hasEnded) {
         if (controller.hasEnded) {
             showSuggestionsTray = true
@@ -921,10 +987,12 @@ private fun TvPlayerScreen(
     }
 
     LaunchedEffect(showSuggestionsTray, state.relatedVideos.size) {
-        if (showSuggestionsTray) {
-            runCatching {
+        runCatching {
+            if (showSuggestionsTray) {
                 if (state.relatedVideos.isNotEmpty()) firstSuggestionFocus.requestFocus()
                 else playFocus.requestFocus()
+            } else {
+                rootFocus.requestFocus()
             }
         }
     }
@@ -937,12 +1005,13 @@ private fun TvPlayerScreen(
         }
     }
 
-    // True full-screen YouTube TV experience: press D-pad DOWN to scroll down into Up Next &
-    // More Videos right inside MyTube, D-pad UP or Back to return to clean playback.
+    // True full-screen YouTube TV experience: press D-pad DOWN to scroll down into Up Next
+    // right inside MyTube, D-pad UP or Back to return to clean playback.
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(rootFocus)
             .focusable()
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
@@ -953,21 +1022,25 @@ private fun TvPlayerScreen(
                         }
                         Key.MediaRewind -> {
                             controller.seekBy(-10)
+                            triggerSeekFeedback(-10)
                             true
                         }
                         Key.MediaFastForward -> {
                             controller.seekBy(10)
+                            triggerSeekFeedback(10)
                             true
                         }
                         Key.DirectionLeft -> {
                             if (!showSuggestionsTray) {
                                 controller.seekBy(-10)
+                                triggerSeekFeedback(-10)
                                 true
                             } else false
                         }
                         Key.DirectionRight -> {
                             if (!showSuggestionsTray) {
                                 controller.seekBy(10)
+                                triggerSeekFeedback(10)
                                 true
                             } else false
                         }
@@ -1031,18 +1104,19 @@ private fun TvPlayerScreen(
                 onProgress = { p, d -> onProgress(video.id, p, d) },
                 onEnded = onEnded,
                 onError = onError,
+                onDoubleTapSeek = triggerSeekFeedback,
                 onSwipeUp = { showSuggestionsTray = true },
                 onSwipeDown = { showSuggestionsTray = false },
                 modifier = Modifier.fillMaxSize()
             )
-            // Opaque thumbnail cover when paused/ended/switching so YouTube's More Videos grid never appears
+            // Opaque thumbnail cover when paused/seeking/ended/switching so YouTube's More Videos grid never flashes
             AnimatedVisibility(
-                visible = !controller.isReady || controller.isPaused || controller.isTransitioning || controller.hasEnded,
+                visible = !controller.isReady || controller.isPaused || controller.isSeeking || seekFeedbackDelta != 0L || controller.isTransitioning || controller.hasEnded,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
-                coil.compose.AsyncImage(
+                AsyncImage(
                     model = video.thumbnailUrl,
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
@@ -1056,6 +1130,36 @@ private fun TvPlayerScreen(
                 color = MyTubeRed,
                 modifier = Modifier.align(Alignment.Center)
             )
+        }
+
+        // Sleek remote seek feedback badge (-10s / +10s)
+        AnimatedVisibility(
+            visible = seekFeedbackDelta != 0L,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(if (seekFeedbackDelta < 0L) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 48.dp)
+        ) {
+            Surface(color = Color(0xD90D0D14), shape = RoundedCornerShape(16.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (seekFeedbackDelta < 0L) Icons.Filled.FastRewind else Icons.Filled.FastForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = if (seekFeedbackDelta > 0L) "+${seekFeedbackDelta}s" else "${seekFeedbackDelta}s",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         // Minimal bottom cue pill inviting TV users to scroll down for suggestions

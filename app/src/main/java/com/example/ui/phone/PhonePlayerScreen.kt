@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -94,6 +95,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -335,13 +337,9 @@ fun PhonePlayerScreen(
                         overlayInteractionTick++
                     },
                     onSwipeUp = {
-                        if (state.isFullscreen) {
-                            showSwipeSuggestions = true
-                            showOverlay = false
-                            overlayInteractionTick++
-                        } else {
-                            onToggleFullscreen(true)
-                        }
+                        showSwipeSuggestions = true
+                        showOverlay = false
+                        overlayInteractionTick++
                     },
                     onSwipeDown = {
                         when {
@@ -453,25 +451,49 @@ fun PhonePlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
-                var overlayDragDown by remember { mutableFloatStateOf(0f) }
+                val dragThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+                var overlayDragTotal by remember { mutableFloatStateOf(0f) }
+                var overlayDragTriggered by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Color.Black.copy(alpha = if (controller.isPaused || controller.hasEnded) 0.45f else 0.25f)
                         )
-                        .pointerInput(state.isFullscreen, isScrubbing) {
-                            if (!state.isFullscreen && !isScrubbing) {
+                        .pointerInput(state.isFullscreen, isScrubbing, dragThresholdPx) {
+                            if (!isScrubbing) {
                                 detectVerticalDragGestures(
-                                    onDragStart = { overlayDragDown = 0f },
+                                    onDragStart = {
+                                        overlayDragTotal = 0f
+                                        overlayDragTriggered = false
+                                    },
                                     onDragEnd = {
-                                        if (overlayDragDown > 140f) {
-                                            onBack()
-                                        }
-                                        overlayDragDown = 0f
+                                        overlayDragTotal = 0f
+                                        overlayDragTriggered = false
+                                    },
+                                    onDragCancel = {
+                                        overlayDragTotal = 0f
+                                        overlayDragTriggered = false
                                     },
                                     onVerticalDrag = { _, dragAmount ->
-                                        if (dragAmount > 0f) overlayDragDown += dragAmount
+                                        if (!overlayDragTriggered) {
+                                            overlayDragTotal += dragAmount
+                                            if (overlayDragTotal < -dragThresholdPx) {
+                                                // Swipe UP -> open MyTube's own in-app Up Next drawer!
+                                                overlayDragTriggered = true
+                                                showSwipeSuggestions = true
+                                                showOverlay = false
+                                                overlayInteractionTick++
+                                            } else if (overlayDragTotal > dragThresholdPx) {
+                                                // Swipe DOWN -> exit fullscreen, or close portrait player back to previous screen!
+                                                overlayDragTriggered = true
+                                                if (state.isFullscreen) {
+                                                    onToggleFullscreen(false)
+                                                } else {
+                                                    onBack()
+                                                }
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -643,19 +665,54 @@ fun PhonePlayerScreen(
                                 color = Color.White,
                                 modifier = Modifier.padding(start = 4.dp)
                             )
-                            IconButton(
-                                onClick = {
-                                    onToggleFullscreen(!state.isFullscreen)
-                                    overlayInteractionTick++
-                                },
-                                modifier = Modifier.testTag("player_fullscreen_button")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                    contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen landscape",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(26.dp)
-                                )
+                                // Subtle pull-up chip so users can tap OR swipe up for MyTube's own Up Next videos
+                                Surface(
+                                    onClick = {
+                                        showSwipeSuggestions = true
+                                        showOverlay = false
+                                        overlayInteractionTick++
+                                    },
+                                    color = Color(0x8816161F),
+                                    shape = RoundedCornerShape(99.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                    modifier = Modifier.testTag("player_up_next_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowUp,
+                                            contentDescription = "Show Up Next videos",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Up Next",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onToggleFullscreen(!state.isFullscreen)
+                                        overlayInteractionTick++
+                                    },
+                                    modifier = Modifier.testTag("player_fullscreen_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                        contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen landscape",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
                             }
                         }
                         if (totalDurationSec > 0L) {
@@ -750,7 +807,8 @@ fun PhonePlayerScreen(
                 }
             }
 
-            // Fullscreen Swipe-Up "Up Next" horizontal drawer (NO "More Videos" text, NO YouTube chrome!)
+            // MyTube's own Swipe-Up "Up Next" horizontal drawer (works in BOTH portrait & fullscreen!)
+            val dismissThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
             var sheetDragAccumulator by remember { mutableFloatStateOf(0f) }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showSwipeSuggestions,
@@ -761,16 +819,21 @@ fun PhonePlayerScreen(
                     .fillMaxWidth()
             ) {
                 Surface(
-                    color = Color(0xF00B0B10),
+                    color = Color(0xF50B0B12),
                     shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(Unit) {
+                        .pointerInput(dismissThresholdPx) {
                             detectVerticalDragGestures(
+                                onDragStart = { sheetDragAccumulator = 0f },
                                 onDragEnd = {
-                                    if (sheetDragAccumulator > 80f) showSwipeSuggestions = false
+                                    if (sheetDragAccumulator > dismissThresholdPx) {
+                                        showSwipeSuggestions = false
+                                    }
                                     sheetDragAccumulator = 0f
                                 },
+                                onDragCancel = { sheetDragAccumulator = 0f },
                                 onVerticalDrag = { _, dragAmount ->
                                     if (dragAmount > 0f) sheetDragAccumulator += dragAmount
                                 }
@@ -781,7 +844,7 @@ fun PhonePlayerScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 14.dp)
+                            .padding(top = 8.dp, bottom = if (state.isFullscreen) 18.dp else 10.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -794,12 +857,16 @@ fun PhonePlayerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                .padding(horizontal = 14.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Up Next",
+                                text = if (state.relatedVideos.isNotEmpty()) {
+                                    "Up Next • ${state.relatedVideos.size}"
+                                } else {
+                                    "Up Next"
+                                },
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White
                             )
@@ -807,7 +874,7 @@ fun PhonePlayerScreen(
                                 onClick = { showSwipeSuggestions = false },
                                 modifier = Modifier.testTag("close_swipe_suggestions_button")
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                                Icon(Icons.Filled.Close, contentDescription = "Close Up Next", tint = Color.White)
                             }
                         }
 
@@ -820,7 +887,20 @@ fun PhonePlayerScreen(
                             ) {
                                 CircularProgressIndicator(color = MyTubeRed, modifier = Modifier.size(28.dp))
                             }
-                        } else if (state.relatedVideos.isNotEmpty()) {
+                        } else if (state.relatedVideos.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(80.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No related videos available right now.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                            }
+                        } else {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),

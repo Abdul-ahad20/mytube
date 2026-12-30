@@ -315,7 +315,11 @@ private fun AuthenticatedMyTubeApp(
                     userPhotoUrl = userPhotoUrl,
                     onSignOut = onSignOut,
                     onDeleteAccount = { viewModel.deleteAccount(onSignOut) },
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    modifier = if (playerState.activeVideo != null) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    }
                 )
             } else {
                 var currentTab by rememberSaveable { mutableStateOf(PhoneTab.HOME) }
