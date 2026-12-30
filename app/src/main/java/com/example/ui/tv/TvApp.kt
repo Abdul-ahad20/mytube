@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ThumbUp
@@ -146,6 +147,7 @@ fun TvMyTubeApp(
     onPlaybackProgress: (String, Long, Long) -> Unit,
     onPlaybackEnded: () -> Unit,
     onPlaybackError: (String) -> Unit,
+    onRetryPlayback: () -> Unit = {},
     onSaveToggle: (VideoItem) -> Unit,
     onLikeToggle: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
@@ -173,6 +175,7 @@ fun TvMyTubeApp(
             onProgress = onPlaybackProgress,
             onEnded = onPlaybackEnded,
             onError = onPlaybackError,
+            onRetryPlayback = onRetryPlayback,
             onSaveToggle = onSaveToggle,
             onLikeToggle = onLikeToggle,
             onOpenInYouTube = onOpenInYouTube,
@@ -670,6 +673,7 @@ private fun TvPlayerScreen(
     onProgress: (String, Long, Long) -> Unit,
     onEnded: () -> Unit,
     onError: (String) -> Unit,
+    onRetryPlayback: () -> Unit = {},
     onSaveToggle: (VideoItem) -> Unit,
     onLikeToggle: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
@@ -727,13 +731,25 @@ private fun TvPlayerScreen(
                             color = Color.White
                         )
                         Spacer(modifier = Modifier.height(14.dp))
-                        Button(
-                            onClick = { onOpenInYouTube(video) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed)
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open in YouTube")
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (video.isEmbeddable) {
+                                OutlinedButton(
+                                    onClick = onRetryPlayback,
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry", color = Color.White)
+                                }
+                            }
+                            Button(
+                                onClick = { onOpenInYouTube(video) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Open in YouTube")
+                            }
                         }
                     }
                 } else {
@@ -741,6 +757,7 @@ private fun TvPlayerScreen(
                         videoId = video.id,
                         startSeconds = video.resumePositionSeconds,
                         controller = controller,
+                        reloadKey = state.reloadToken,
                         onProgress = { p, d -> onProgress(video.id, p, d) },
                         onEnded = onEnded,
                         onError = onError,

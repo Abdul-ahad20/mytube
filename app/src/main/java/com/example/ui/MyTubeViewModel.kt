@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -67,6 +68,7 @@ data class PlayerUiState(
     val isLiked: Boolean = false,
     val isFullscreen: Boolean = false,
     val playbackError: String? = null,
+    val reloadToken: Int = 0,
     val autoplayCountdownSec: Int? = null
 )
 
@@ -104,9 +106,7 @@ class MyTubeViewModel(
         mergeWatchHistory(local, cloudHistory, cloudMarks)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val continueWatching: StateFlow<List<VideoItem>> = watchHistory.combine(
-        MutableStateFlow(Unit)
-    ) { summaries, _ ->
+    val continueWatching: StateFlow<List<VideoItem>> = watchHistory.map { summaries ->
         summaries.filter { s ->
             val dur = s.durationSeconds
             val pos = s.positionSeconds
@@ -183,8 +183,15 @@ class MyTubeViewModel(
     private fun observeCloudPreferences(userId: String) {
         viewModelScope.launch {
             firestoreRepo.observeUserPreferences(userId).collect { cloudPrefs ->
+                val googleName = authenticatedUser?.displayName?.trim()?.takeIf { it.isNotBlank() }
                 if (cloudPrefs == null) {
-                    firestoreRepo.saveUserPreferences(settings.value)
+                    val initialSettings = if (googleName != null && settings.value.displayName == "MyTube Viewer") {
+                        preferencesRepo.setDisplayName(googleName)
+                        settings.value.copy(displayName = googleName)
+                    } else {
+                        settings.value
+                    }
+                    firestoreRepo.saveUserPreferences(initialSettings)
                     return@collect
                 }
                 isApplyingCloudPrefs = true
@@ -194,7 +201,8 @@ class MyTubeViewModel(
                     if (current.themeMode != mapped.themeMode) preferencesRepo.setThemeMode(mapped.themeMode)
                     if (current.interfaceMode != mapped.interfaceMode) preferencesRepo.setInterfaceMode(mapped.interfaceMode)
                     if (current.regionCode != mapped.regionCode) preferencesRepo.setRegionCode(mapped.regionCode)
-                    if (current.displayName != mapped.displayName) preferencesRepo.setDisplayName(mapped.displayName)
+                    val resolvedName = if (mapped.displayName == "MyTube Viewer" && googleName != null) googleName else mapped.displayName
+                    if (current.displayName != resolvedName) preferencesRepo.setDisplayName(resolvedName)
                     if (current.autoplayEnabled != mapped.autoplayEnabled) preferencesRepo.setAutoplayEnabled(mapped.autoplayEnabled)
                     if (current.reducedMotion != mapped.reducedMotion) preferencesRepo.setReducedMotion(mapped.reducedMotion)
                     val missingInterests = mapped.selectedInterests - current.selectedInterests
@@ -640,7 +648,7 @@ class MyTubeViewModel(
             }
             when (result) {
                 is ApiResult.Success -> {
-                    val savedIds = libraryRepo.savedIdsFlow.first()
+                    val savedIds = libraryRepo.savedIdsFlow.first() + savedVideos.value.map { it.id }.toSet()
                     val blocked = libraryRepo.blockedIdsFlow.first()
                     val items = result.data.videos
                         .filterNot { blocked.contains(it.id) }
@@ -771,7 +779,7 @@ class MyTubeViewModel(
                 )
             ) {
                 is ApiResult.Success -> {
-                    val savedIds = libraryRepo.savedIdsFlow.first()
+                    val savedIds = libraryRepo.savedIdsFlow.first() + savedVideos.value.map { it.id }.toSet()
                     val blocked = libraryRepo.blockedIdsFlow.first()
                     val incoming = res.data.videos
                         .filterNot { blocked.contains(it.id) }
@@ -894,6 +902,15 @@ class MyTubeViewModel(
 
     fun onPlaybackError(message: String) {
         _playerState.update { it.copy(playbackError = message) }
+    }
+
+    fun retryPlayback() {
+        _playerState.update {
+            it.copy(
+                playbackError = null,
+                reloadToken = it.reloadToken + 1
+            )
+        }
     }
 
     fun onPlaybackEnded() {

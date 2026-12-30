@@ -164,8 +164,10 @@ fun PhoneSearchScreen(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                modifier = Modifier.testTag("search_submit_button")
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .testTag("search_submit_button")
+                    .height(52.dp)
             ) {
                 Text("Go")
             }

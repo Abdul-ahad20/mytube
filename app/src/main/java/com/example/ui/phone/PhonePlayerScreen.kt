@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -52,6 +53,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -100,6 +102,7 @@ fun PhonePlayerScreen(
     onNotInterested: (VideoItem) -> Unit,
     onShare: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
+    onRetryPlayback: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val video = state.activeVideo ?: return
@@ -170,13 +173,30 @@ fun PhonePlayerScreen(
                         color = Color.White
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = { onOpenInYouTube(video) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open in YouTube")
+                        if (video.isEmbeddable) {
+                            OutlinedButton(
+                                onClick = onRetryPlayback,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("player_retry_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry", color = Color.White)
+                            }
+                        }
+                        Button(
+                            onClick = { onOpenInYouTube(video) },
+                            colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
+                            modifier = Modifier.testTag("player_fallback_youtube_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Open in YouTube")
+                        }
                     }
                 }
             } else {
@@ -184,6 +204,7 @@ fun PhonePlayerScreen(
                     videoId = video.id,
                     startSeconds = video.resumePositionSeconds,
                     controller = controller,
+                    reloadKey = state.reloadToken,
                     onProgress = { pos, dur -> onProgress(video.id, pos, dur) },
                     onEnded = onEnded,
                     onError = onError,
@@ -260,8 +281,9 @@ fun PhonePlayerScreen(
             return@Column
         }
 
-        // Native quick transport bar (play/pause, -10s/+10s, mute, fullscreen)
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        // Native quick transport bar (hidden when player has errored or embedding is disabled)
+        if (state.playbackError == null && video.isEmbeddable) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,6 +336,7 @@ fun PhonePlayerScreen(
                     }
                 }
             }
+        }
         }
 
         // Video Metadata + Action Row + Related Videos

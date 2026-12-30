@@ -133,7 +133,7 @@ fun PhoneLibraryScreen(
                 if (watchHistory.isEmpty()) {
                     EmptyArtState(
                         title = "No watch history yet",
-                        message = "Videos you watch will be tracked locally here so you can easily resume or revisit them.",
+                        message = "Videos you watch sync securely to your account so you can easily resume or revisit them anywhere.",
                         icon = Icons.Filled.History,
                         actionLabel = "Explore Videos",
                         onAction = onExploreClick
@@ -232,7 +232,7 @@ fun PhoneLibraryScreen(
         AlertDialog(
             onDismissRequest = { confirmClearHistory = false },
             title = { Text("Clear watch history?") },
-            text = { Text("This removes your local watch history and continue-watching positions on this device.") },
+            text = { Text("This clears your synced watch history and continue-watching positions across your account.") },
             confirmButton = {
                 TextButton(
                     onClick = {

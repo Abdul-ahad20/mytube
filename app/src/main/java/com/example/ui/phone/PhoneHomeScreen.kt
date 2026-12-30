@@ -203,6 +203,7 @@ fun PhoneHomeScreen(
                         LazyColumn(
                             state = verticalListState,
                             contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("home_feed_list")

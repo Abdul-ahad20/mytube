@@ -53,6 +53,7 @@ import com.example.ui.components.ErrorStateView
 import com.example.ui.components.SkeletonVideoList
 import com.example.ui.components.VideoRowCard
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PhoneExploreScreen(
     selectedCategory: VideoCategory,
@@ -168,30 +169,48 @@ fun PhoneExploreScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
         )
 
-        when (videosState) {
-            UiState.Idle, UiState.Loading -> {
-                SkeletonVideoList(count = 6, modifier = Modifier.padding(top = 8.dp))
-            }
-            is UiState.Error -> {
-                ErrorStateView(
-                    error = videosState.error,
-                    onRetry = { onCategorySelected(selectedCategory, true) },
-                    onOpenLibrary = onOpenLibrary
-                )
-            }
-            is UiState.Success -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(videosState.data, key = { it.id }) { video ->
-                        VideoRowCard(
-                            video = video,
-                            onClick = { onVideoClick(video) },
-                            onSaveToggle = { onSaveToggle(video) },
-                            onNotInterested = { onNotInterested(video) },
-                            onOpenInYouTube = { onOpenInYouTube(video) }
-                        )
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = false,
+            onRefresh = { onCategorySelected(selectedCategory, true) },
+            modifier = Modifier.weight(1f)
+        ) {
+            when (videosState) {
+                UiState.Idle, UiState.Loading -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item { SkeletonVideoList(count = 6) }
+                    }
+                }
+                is UiState.Error -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item {
+                            ErrorStateView(
+                                error = videosState.error,
+                                onRetry = { onCategorySelected(selectedCategory, true) },
+                                onOpenLibrary = onOpenLibrary
+                            )
+                        }
+                    }
+                }
+                is UiState.Success -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(videosState.data, key = { it.id }) { video ->
+                            VideoRowCard(
+                                video = video,
+                                onClick = { onVideoClick(video) },
+                                onSaveToggle = { onSaveToggle(video) },
+                                onNotInterested = { onNotInterested(video) },
+                                onOpenInYouTube = { onOpenInYouTube(video) }
+                            )
+                        }
                     }
                 }
             }

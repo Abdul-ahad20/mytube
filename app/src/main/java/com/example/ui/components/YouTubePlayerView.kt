@@ -98,6 +98,7 @@ fun YouTubeIFramePlayer(
     onEnded: () -> Unit,
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
+    reloadKey: Int = 0,
     onCustomFullscreenChanged: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -121,8 +122,9 @@ fun YouTubeIFramePlayer(
     val originUrl = remember(context.packageName) {
         "https://${context.packageName}"
     }
-    val safeStart = remember(videoId) { startSeconds.coerceAtLeast(0L) }
-    val htmlContent = remember(safeVideoId, safeStart, originUrl) {
+    val loadTag = remember(safeVideoId, reloadKey) { "${safeVideoId}_$reloadKey" }
+    val safeStart = remember(safeVideoId, reloadKey) { startSeconds.coerceAtLeast(0L) }
+    val htmlContent = remember(safeVideoId, safeStart, originUrl, reloadKey) {
         buildYouTubeIFrameHtml(safeVideoId, safeStart, originUrl)
     }
 
@@ -152,8 +154,8 @@ fun YouTubeIFramePlayer(
         }
     }
 
-    // Reset controller state & destroy WebView cleanly when switching videos or leaving player
-    DisposableEffect(safeVideoId) {
+    // Reset controller state & destroy WebView cleanly when switching videos or retrying
+    DisposableEffect(loadTag) {
         controller.isReady = false
         controller.isBuffering = true
         controller.isPlaying = false
@@ -351,7 +353,7 @@ fun YouTubeIFramePlayer(
 
                 controller.webView = this
                 webViewRef = this
-                tag = safeVideoId
+                tag = loadTag
                 loadDataWithBaseURL(
                     originUrl,
                     htmlContent,
@@ -368,8 +370,8 @@ fun YouTubeIFramePlayer(
             val webView = webViewRef ?: container.getChildAt(0) as? WebView
             if (webView != null) {
                 controller.webView = webView
-                if (webView.tag != safeVideoId) {
-                    webView.tag = safeVideoId
+                if (webView.tag != loadTag) {
+                    webView.tag = loadTag
                     controller.isReady = false
                     controller.isBuffering = true
                     controller.isPlaying = false
@@ -416,11 +418,23 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
 
             var player = null;
             var progressTimer = null;
+            var readyTimer = setTimeout(function() {
+              if (!player && window.MyTubeBridge) {
+                MyTubeBridge.onPlayerError(5);
+              }
+            }, 12000);
 
             function clearProgressTimer() {
               if (progressTimer) {
                 clearInterval(progressTimer);
                 progressTimer = null;
+              }
+            }
+
+            function clearReadyTimer() {
+              if (readyTimer) {
+                clearTimeout(readyTimer);
+                readyTimer = null;
               }
             }
 
@@ -440,6 +454,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                 },
                 events: {
                   'onReady': function(e) {
+                    clearReadyTimer();
                     var dur = (e.target && e.target.getDuration) ? e.target.getDuration() : 0;
                     if (window.MyTubeBridge) MyTubeBridge.onPlayerReady(dur || 0);
                     clearProgressTimer();
@@ -454,9 +469,11 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                     }, 3000);
                   },
                   'onStateChange': function(e) {
+                    clearReadyTimer();
                     if (window.MyTubeBridge) MyTubeBridge.onStateChange(e.data);
                   },
                   'onError': function(e) {
+                    clearReadyTimer();
                     clearProgressTimer();
                     if (window.MyTubeBridge) MyTubeBridge.onPlayerError(e.data);
                   }
