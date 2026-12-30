@@ -1,0 +1,6 @@
+{
+  "name": "MyTube",
+  "description": "Premium YouTube-style video streaming and discovery app for Android phones and Android TV with smart personalized recommendations, context-aware related videos, search history, and official YouTube playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

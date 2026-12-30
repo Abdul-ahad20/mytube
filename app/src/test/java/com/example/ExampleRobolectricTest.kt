@@ -1,0 +1,168 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.model.VideoItem
+import com.example.data.local.InterestSignalEntity
+import com.example.data.local.MyTubeDatabase
+import com.example.data.local.SearchHistoryEntity
+import com.example.data.local.WatchHistoryEntity
+import com.example.domain.RecommendationEngine
+import com.example.domain.RelatedVideosEngine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    private lateinit var database: MyTubeDatabase
+
+    @Before
+    fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, MyTubeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `app name resource is MyTube`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("MyTube", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun `search history persists and deletes individual entries`() = runTest {
+        val dao = database.searchHistoryDao()
+        dao.upsert(SearchHistoryEntity("kotlin", "Kotlin", 100L))
+        dao.upsert(SearchHistoryEntity("gta 6", "GTA 6", 200L))
+
+        val list = dao.observeRecent(10).first()
+        assertEquals(2, list.size)
+        assertEquals("GTA 6", list[0].query)
+
+        dao.deleteByNormalizedQuery("gta 6")
+        val afterDelete = dao.observeRecent(10).first()
+        assertEquals(1, afterDelete.size)
+        assertEquals("Kotlin", afterDelete[0].query)
+
+        dao.clearAll()
+        assertTrue(dao.observeRecent(10).first().isEmpty())
+    }
+
+    @Test
+    fun `watch history updates continue watching position cleanly`() = runTest {
+        val dao = database.watchHistoryDao()
+        dao.upsert(
+            WatchHistoryEntity(
+                videoId = "dQw4w9WgXcQ",
+                title = "Sample Video",
+                description = "Desc",
+                channelId = "ch1",
+                channelTitle = "Channel",
+                thumbnailUrl = "",
+                publishedAt = "",
+                viewCount = 1000L,
+                durationSeconds = 600L,
+                categoryId = "28",
+                tagsJoined = "tech",
+                positionSeconds = 180L,
+                watchCount = 1,
+                lastWatchedAt = 1000L
+            )
+        )
+        dao.updatePosition("dQw4w9WgXcQ", 240L, 2000L)
+        val entry = dao.getEntry("dQw4w9WgXcQ")
+        assertEquals(240L, entry?.positionSeconds)
+    }
+
+    @Test
+    fun `recommendation engine boosts preferred category and respects not interested`() {
+        val engine = RecommendationEngine(
+            personalizationDao = database.personalizationDao(),
+            watchHistoryDao = database.watchHistoryDao()
+        )
+        val now = System.currentTimeMillis()
+        val signals = listOf(
+            InterestSignalEntity("cat:20", "category", "Gaming", 10.0, now),
+            InterestSignalEntity("topic:gta", "topic", "gta", 6.0, now)
+        )
+        val candidates = listOf(
+            VideoItem("v1aaaaaaaaa", "GTA Gameplay Review", "", "ch1", "G1", "", "", 1000, categoryId = "20"),
+            VideoItem("v2bbbbbbbbb", "Cooking Soup Recipe", "", "ch2", "C1", "", "", 50000, categoryId = "26"),
+            VideoItem("v3ccccccccc", "Blocked Gaming Clip", "", "ch3", "G2", "", "", 99999, categoryId = "20")
+        )
+        val ranked = engine.rankCandidates(
+            candidates = candidates,
+            signals = signals,
+            blockedIds = setOf("v3ccccccccc"),
+            recentlyWatchedIds = emptySet(),
+            maxItems = 10,
+            nowMillis = now
+        )
+        assertEquals("v1aaaaaaaaa", ranked.first().id)
+        assertFalse(ranked.any { it.id == "v3ccccccccc" })
+    }
+
+    @Test
+    fun `recommendation engine boosts explicitly selected interests`() {
+        val engine = RecommendationEngine(
+            personalizationDao = database.personalizationDao(),
+            watchHistoryDao = database.watchHistoryDao()
+        )
+        val candidates = listOf(
+            VideoItem("news1111111", "Global Headlines Today", "", "ch1", "NewsNet", "", "", 5000, categoryId = "25"),
+            VideoItem("music222222", "Top Chart Song", "", "ch2", "MusicHub", "", "", 500000, categoryId = "10")
+        )
+        val ranked = engine.rankCandidates(
+            candidates = candidates,
+            signals = emptyList(),
+            blockedIds = emptySet(),
+            recentlyWatchedIds = emptySet(),
+            selectedInterestIds = setOf("news")
+        )
+        assertEquals("news1111111", ranked.first().id)
+    }
+
+    @Test
+    fun `related videos engine uses real scoring and filters unrelated items`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = (context.applicationContext as MyTubeApplication).container
+        val engine = RelatedVideosEngine(container.youTubeRepository, database.personalizationDao())
+        val active = VideoItem(
+            id = "aaaaaaaaaaa",
+            title = "GTA 5 Gameplay Police Chase",
+            description = "Open world vehicles",
+            channelId = "ch_gta",
+            channelTitle = "GamerPro",
+            thumbnailUrl = "",
+            publishedAt = "",
+            categoryId = "20",
+            tags = listOf("gta", "gameplay", "vehicles")
+        )
+        val candidates = listOf(
+            active,
+            VideoItem("bbbbbbbbbbb", "GTA 5 Supercar Vehicle Stunts", "", "ch_2", "Stunt", "", "", 10000, categoryId = "20", tags = listOf("gta", "vehicles")),
+            VideoItem("ccccccccccc", "Easy Cake Baking Tutorial", "", "ch_cook", "Baker", "", "", 500000, categoryId = "26", tags = listOf("baking", "cake"))
+        )
+        val result = engine.rankRelated(active, candidates)
+        assertEquals(1, result.size)
+        assertEquals("bbbbbbbbbbb", result.first().id)
+    }
+}
