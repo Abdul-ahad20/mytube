@@ -18,13 +18,13 @@ class RecommendationEngine(
     companion object {
         private const val HALF_LIFE_DAYS = 14.0
         private const val MS_PER_DAY = 86_400_000.0
-        private const val WEIGHT_WATCH_START = 1.0
-        private const val WEIGHT_COMPLETION_MAX = 1.5
-        private const val WEIGHT_LIKE = 2.2
-        private const val WEIGHT_SAVE = 1.6
-        private const val WEIGHT_SEARCH_TOPIC = 0.85
-        private const val WEIGHT_SELECTED_INTEREST = 4.5
-        private const val WEIGHT_NOT_INTERESTED = -3.0
+        private const val WEIGHT_WATCH_START = 1.4
+        private const val WEIGHT_COMPLETION_MAX = 2.2
+        private const val WEIGHT_LIKE = 3.0
+        private const val WEIGHT_SAVE = 2.2
+        private const val WEIGHT_SEARCH_TOPIC = 1.4
+        private const val WEIGHT_SELECTED_INTEREST = 6.5
+        private const val WEIGHT_NOT_INTERESTED = -4.5
     }
 
     val summaryFlow: Flow<PersonalizationSummary> = combine(
@@ -111,7 +111,7 @@ class RecommendationEngine(
     ): List<VideoItem> {
         val uniqueCandidates = candidates
             .distinctBy { it.id }
-            .filterNot { blockedIds.contains(it.id) }
+            .filterNot { blockedIds.contains(it.id) || it.isShortForm }
 
         if (uniqueCandidates.isEmpty()) return emptyList()
 
@@ -141,37 +141,43 @@ class RecommendationEngine(
             topicWeights.values.any { it > 0.2 } ||
             selectedYoutubeCatIds.isNotEmpty()
 
+        val hasStrongSignals = catWeights.values.any { it >= 2.0 } ||
+            channelWeights.values.any { it >= 2.0 } ||
+            selectedYoutubeCatIds.isNotEmpty()
+
         val scored = uniqueCandidates.map { video ->
-            val catScore = (catWeights[video.categoryId] ?: 0.0) * 2.4
+            val catScore = (catWeights[video.categoryId] ?: 0.0) * 3.8
             val interestBonus = if (selectedYoutubeCatIds.contains(video.categoryId)) WEIGHT_SELECTED_INTEREST else 0.0
-            val chScore = (channelWeights[video.channelId] ?: 0.0) * 1.9
+            val chScore = (channelWeights[video.channelId] ?: 0.0) * 3.2
             val topics = TopicExtractor.extractKeyTopics(video.title, video.tags, video.description, maxTopics = 8)
-            val topicScore = topics.sumOf { (topicWeights[it] ?: 0.0) } * 0.9
-            val popularityBonus = video.viewCount?.let { ln((it + 10).toDouble()) * 0.18 } ?: 0.0
-            val repeatPenalty = if (recentlyWatchedIds.contains(video.id)) -2.5 else 0.0
+            val topicScore = topics.sumOf { (topicWeights[it] ?: 0.0) } * 1.8
+            val popularityBonus = video.viewCount?.let { ln((it + 10).toDouble()) * 0.14 } ?: 0.0
+            val repeatPenalty = if (recentlyWatchedIds.contains(video.id)) -2.8 else 0.0
+            val affinityTotal = catScore + interestBonus + chScore + topicScore
             val total = if (hasPersonalization) {
-                catScore + interestBonus + chScore + topicScore + popularityBonus + repeatPenalty
+                affinityTotal + popularityBonus + repeatPenalty
             } else {
                 popularityBonus + repeatPenalty
             }
-            video to total
+            Triple(video, total, affinityTotal > 0.25)
         }.sortedByDescending { it.second }
+
+        // When user has strong watch/interest signals, strictly prioritize matching content first
+        val prioritizedPool = if (hasStrongSignals) {
+            val matched = scored.filter { it.third }
+            if (matched.isNotEmpty()) matched + scored.filterNot { it.third } else scored
+        } else {
+            scored
+        }
 
         val result = mutableListOf<VideoItem>()
         val channelCounts = mutableMapOf<String, Int>()
-        val remaining = scored.toMutableList()
+        val remaining = prioritizedPool.toMutableList()
 
         while (result.size < maxItems && remaining.isNotEmpty()) {
-            val preferDiscovery = hasPersonalization && result.isNotEmpty() && result.size % 4 == 3
-            val pickIndex = if (preferDiscovery) {
-                remaining.indexOfFirst { (video, _) ->
-                    (channelCounts[video.channelId] ?: 0) == 0
-                }.takeIf { it >= 0 } ?: 0
-            } else {
-                remaining.indexOfFirst { (video, _) ->
-                    (channelCounts[video.channelId] ?: 0) < 2
-                }.takeIf { it >= 0 } ?: 0
-            }
+            val pickIndex = remaining.indexOfFirst { (video, _, _) ->
+                (channelCounts[video.channelId] ?: 0) < 2
+            }.takeIf { it >= 0 } ?: 0
             val picked = remaining.removeAt(pickIndex).first
             result.add(picked)
             channelCounts[picked.channelId] = (channelCounts[picked.channelId] ?: 0) + 1

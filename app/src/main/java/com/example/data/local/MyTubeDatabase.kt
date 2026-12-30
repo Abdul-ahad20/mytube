@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         InterestSignalEntity::class,
         NotInterestedEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MyTubeDatabase : RoomDatabase() {

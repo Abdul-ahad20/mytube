@@ -2,10 +2,13 @@ package com.example.ui.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,9 +42,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -54,6 +59,8 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +70,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +83,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -116,6 +125,7 @@ import com.example.ui.theme.MyTubeRedBright
 
 enum class TvDestination(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Filled.Home),
+    SHORTS("Shorts", Icons.Rounded.Bolt),
     EXPLORE("Explore", Icons.Filled.Explore),
     SEARCH("Search", Icons.Filled.Search),
     LIBRARY("Library", Icons.Filled.VideoLibrary),
@@ -125,21 +135,23 @@ enum class TvDestination(val label: String, val icon: ImageVector) {
 @Composable
 fun TvMyTubeApp(
     homeState: HomeUiState,
+    shortsState: UiState<List<VideoItem>>,
     exploreCategory: VideoCategory,
     exploreVideos: UiState<List<VideoItem>>,
     searchState: SearchUiState,
     searchHistory: List<SearchHistoryItem>,
-    popularTopics: List<String>,
     watchHistory: List<WatchHistorySummary>,
     continueWatching: List<VideoItem>,
     savedVideos: List<VideoItem>,
     playerState: PlayerUiState,
     settings: AppSettings,
     personalization: PersonalizationSummary,
+    onLoadShorts: (Boolean) -> Unit,
     onSelectExploreCategory: (VideoCategory, Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSearchSubmit: (String?) -> Unit,
     onClearSearch: () -> Unit,
+    onRemoveSearchHistory: (String) -> Unit,
     onRefreshHome: () -> Unit,
     onRefreshRecommendations: () -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
@@ -148,6 +160,7 @@ fun TvMyTubeApp(
     onPlaybackEnded: () -> Unit,
     onPlaybackError: (String) -> Unit,
     onRetryPlayback: () -> Unit = {},
+    onCancelAutoplay: () -> Unit = {},
     onSaveToggle: (VideoItem) -> Unit,
     onLikeToggle: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
@@ -176,6 +189,8 @@ fun TvMyTubeApp(
             onEnded = onPlaybackEnded,
             onError = onPlaybackError,
             onRetryPlayback = onRetryPlayback,
+            onCancelAutoplay = onCancelAutoplay,
+            onToggleAutoplay = onAutoplayChange,
             onSaveToggle = onSaveToggle,
             onLikeToggle = onLikeToggle,
             onOpenInYouTube = onOpenInYouTube,
@@ -249,6 +264,12 @@ fun TvMyTubeApp(
                         onRefresh = onRefreshHome,
                         onOpenLibrary = { currentDest = TvDestination.LIBRARY }
                     )
+                    TvDestination.SHORTS -> TvShortsContent(
+                        shortsState = shortsState,
+                        onLoadShorts = onLoadShorts,
+                        onVideoClick = onOpenVideo,
+                        onOpenLibrary = { currentDest = TvDestination.LIBRARY }
+                    )
                     TvDestination.EXPLORE -> TvExploreContent(
                         selectedCategory = exploreCategory,
                         videosState = exploreVideos,
@@ -259,10 +280,10 @@ fun TvMyTubeApp(
                     TvDestination.SEARCH -> TvSearchContent(
                         state = searchState,
                         recentSearches = searchHistory,
-                        popularTopics = popularTopics,
                         onQueryChange = onSearchQueryChange,
                         onSubmit = onSearchSubmit,
                         onClear = onClearSearch,
+                        onRemoveHistory = onRemoveSearchHistory,
                         onVideoClick = onOpenVideo,
                         onOpenLibrary = { currentDest = TvDestination.LIBRARY }
                     )
@@ -469,16 +490,108 @@ private fun TvExploreContent(
 }
 
 @Composable
-private fun TvSearchContent(
-    state: SearchUiState,
-    recentSearches: List<SearchHistoryItem>,
-    popularTopics: List<String>,
-    onQueryChange: (String) -> Unit,
-    onSubmit: (String?) -> Unit,
-    onClear: () -> Unit,
+private fun TvShortsContent(
+    shortsState: UiState<List<VideoItem>>,
+    onLoadShorts: (Boolean) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onOpenLibrary: () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        if (shortsState is UiState.Idle) onLoadShorts(false)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 24.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = MyTubeRed,
+                    modifier = Modifier.size(30.dp)
+                )
+                Text(
+                    text = "Shorts (Under 5 min)",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            OutlinedButton(onClick = { onLoadShorts(true) }) {
+                Icon(Icons.Filled.Refresh, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Refresh")
+            }
+        }
+        Spacer(modifier = Modifier.height(18.dp))
+        when (shortsState) {
+            UiState.Idle, UiState.Loading -> SkeletonHomeFeed(modifier = Modifier.padding(horizontal = 32.dp))
+            is UiState.Error -> Box(modifier = Modifier.padding(32.dp)) {
+                ErrorStateView(shortsState.error, { onLoadShorts(true) }, onOpenLibrary)
+            }
+            is UiState.Success -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 240.dp),
+                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    items(shortsState.data, key = { "tv_short_${it.id}" }) { video ->
+                        TvVideoCard(video = video, onClick = { onVideoClick(video) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSearchContent(
+    state: SearchUiState,
+    recentSearches: List<SearchHistoryItem>,
+    onQueryChange: (String) -> Unit,
+    onSubmit: (String?) -> Unit,
+    onClear: () -> Unit,
+    onRemoveHistory: (String) -> Unit,
+    onVideoClick: (VideoItem) -> Unit,
+    onOpenLibrary: () -> Unit
+) {
+    var pendingDeleteQuery by remember { mutableStateOf<String?>(null) }
+
+    pendingDeleteQuery?.let { queryToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteQuery = null },
+            icon = {
+                Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            },
+            title = { Text("Remove search history?") },
+            text = { Text("\"$queryToDelete\"") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveHistory(queryToDelete)
+                        pendingDeleteQuery = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteQuery = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -517,12 +630,81 @@ private fun TvSearchContent(
         }
         Spacer(modifier = Modifier.height(16.dp))
 
+        // Live D-pad focusable autocomplete suggestions while typing
+        val isActivelyTyping = state.query.isNotBlank() &&
+            !state.query.trim().equals(state.submittedQuery.trim(), ignoreCase = true)
+        if (state.suggestions.isNotEmpty() && isActivelyTyping) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .testTag("tv_search_suggestions_row")
+            ) {
+                items(state.suggestions, key = { "tv_sug_${it.lowercase()}" }) { sug ->
+                    var focused by remember { mutableStateOf(false) }
+                    Surface(
+                        onClick = { onSubmit(sug) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (focused) MyTubeRed else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (focused) BorderStroke(2.dp, Color.White) else null,
+                        modifier = Modifier
+                            .onFocusChanged { focused = it.isFocused }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = if (focused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = sug,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (focused) Color.White else MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         when (val res = state.resultsState) {
             UiState.Idle -> {
-                val quickPicks = (recentSearches.map { it.query } + popularTopics).distinct().take(10)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(quickPicks, key = { it }) { topic ->
-                        OutlinedButton(onClick = { onSubmit(topic) }) { Text(topic) }
+                if (recentSearches.isEmpty()) {
+                    Text(
+                        text = "No recent searches yet.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "Recent Searches",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(recentSearches, key = { it.query }) { item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(onClick = { onSubmit(item.query) }) {
+                                    Text(item.query)
+                                }
+                                TextButton(onClick = { pendingDeleteQuery = item.query }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Delete ${item.query}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -674,6 +856,8 @@ private fun TvPlayerScreen(
     onEnded: () -> Unit,
     onError: (String) -> Unit,
     onRetryPlayback: () -> Unit = {},
+    onCancelAutoplay: () -> Unit = {},
+    onToggleAutoplay: (Boolean) -> Unit = {},
     onSaveToggle: (VideoItem) -> Unit,
     onLikeToggle: (VideoItem) -> Unit,
     onOpenInYouTube: (VideoItem) -> Unit,
@@ -681,15 +865,41 @@ private fun TvPlayerScreen(
 ) {
     val video = state.activeVideo ?: return
     val controller = remember(video.id) { YouTubePlayerController() }
-    val playFocus = remember { FocusRequester() }
+    var showSuggestionsTray by remember(video.id) { mutableStateOf(false) }
+    val firstSuggestionFocus = remember(video.id) { FocusRequester() }
+    val playFocus = remember(video.id) { FocusRequester() }
 
-    BackHandler { onBack() }
+    // Automatically open MyTube's Up Next / More Videos tray when the video ends or pauses
+    LaunchedEffect(controller.hasEnded) {
+        if (controller.hasEnded) {
+            showSuggestionsTray = true
+        }
+    }
 
-    Row(
+    LaunchedEffect(showSuggestionsTray, state.relatedVideos.size) {
+        if (showSuggestionsTray) {
+            runCatching {
+                if (state.relatedVideos.isNotEmpty()) firstSuggestionFocus.requestFocus()
+                else playFocus.requestFocus()
+            }
+        }
+    }
+
+    BackHandler {
+        if (showSuggestionsTray) {
+            showSuggestionsTray = false
+        } else {
+            onBack()
+        }
+    }
+
+    // True full-screen YouTube TV experience: press D-pad DOWN to scroll down into Up Next &
+    // More Videos right inside MyTube, D-pad UP or Back to return to clean playback.
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(20.dp)
+            .background(Color.Black)
+            .focusable()
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
@@ -705,176 +915,311 @@ private fun TvPlayerScreen(
                             controller.seekBy(10)
                             true
                         }
+                        Key.DirectionLeft -> {
+                            if (!showSuggestionsTray) {
+                                controller.seekBy(-10)
+                                true
+                            } else false
+                        }
+                        Key.DirectionRight -> {
+                            if (!showSuggestionsTray) {
+                                controller.seekBy(10)
+                                true
+                            } else false
+                        }
+                        Key.DirectionDown -> {
+                            if (!showSuggestionsTray) {
+                                showSuggestionsTray = true
+                                true
+                            } else false
+                        }
+                        Key.DirectionUp -> {
+                            if (showSuggestionsTray) {
+                                showSuggestionsTray = false
+                                true
+                            } else false
+                        }
                         else -> false
                     }
                 } else false
-            },
-        horizontalArrangement = Arrangement.spacedBy(20.dp)
+            }
     ) {
-        Column(modifier = Modifier.weight(0.68f)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black)
+        // Full-screen video player surface
+        if (state.playbackError != null || !video.isEmbeddable) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (state.playbackError != null || !video.isEmbeddable) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = state.playbackError ?: "Open in official YouTube app to watch.",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (video.isEmbeddable) {
-                                OutlinedButton(
-                                    onClick = onRetryPlayback,
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
-                                ) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry", color = Color.White)
-                                }
-                            }
-                            Button(
-                                onClick = { onOpenInYouTube(video) },
-                                colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed)
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Open in YouTube")
-                            }
+                Text(
+                    text = state.playbackError ?: "Open in official YouTube app to watch.",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (video.isEmbeddable) {
+                        OutlinedButton(
+                            onClick = onRetryPlayback,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry", color = Color.White)
                         }
                     }
-                } else {
-                    YouTubeIFramePlayer(
-                        videoId = video.id,
-                        startSeconds = video.resumePositionSeconds,
-                        controller = controller,
-                        reloadKey = state.reloadToken,
-                        onProgress = { p, d -> onProgress(video.id, p, d) },
-                        onEnded = onEnded,
-                        onError = onError,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                if (controller.isBuffering && state.playbackError == null && video.isEmbeddable) {
-                    CircularProgressIndicator(color = MyTubeRed, modifier = Modifier.align(Alignment.Center))
+                    Button(
+                        onClick = { onOpenInYouTube(video) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open in YouTube")
+                    }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = video.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+        } else {
+            YouTubeIFramePlayer(
+                videoId = video.id,
+                startSeconds = video.resumePositionSeconds,
+                controller = controller,
+                reloadKey = state.reloadToken,
+                onProgress = { p, d -> onProgress(video.id, p, d) },
+                onEnded = onEnded,
+                onError = onError,
+                onSwipeUp = { showSuggestionsTray = true },
+                onSwipeDown = { showSuggestionsTray = false },
+                modifier = Modifier.fillMaxSize()
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = listOf(video.channelTitle, buildMetadataLine(video))
-                    .filter { it.isNotBlank() }
-                    .joinToString(" • "),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(14.dp))
+        }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                item {
-                    OutlinedButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Back")
-                    }
-                }
-                item {
-                    Button(
-                        onClick = { controller.togglePlayPause() },
-                        colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
-                        modifier = Modifier.focusRequester(playFocus)
-                    ) {
-                        Icon(
-                            if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (controller.isPlaying) "Pause" else "Play")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = { controller.seekBy(-10) }) {
-                        Icon(Icons.Filled.Replay10, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("-10s")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = { controller.seekBy(10) }) {
-                        Icon(Icons.Filled.Forward10, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("+10s")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = { controller.toggleMute() }) {
-                        Icon(
-                            if (controller.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (controller.isMuted) "Unmute" else "Mute")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = { onLikeToggle(video) }) {
-                        Icon(
-                            if (state.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (state.isLiked) "Liked" else "Like")
-                    }
-                }
-                item {
-                    OutlinedButton(onClick = { onSaveToggle(video) }) {
-                        Icon(
-                            if (state.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (state.isSaved) "Saved" else "Save")
-                    }
+        if (controller.isBuffering && state.playbackError == null && video.isEmbeddable) {
+            CircularProgressIndicator(
+                color = MyTubeRed,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Minimal bottom cue pill inviting TV users to scroll down for suggestions
+        AnimatedVisibility(
+            visible = !showSuggestionsTray,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp)
+        ) {
+            Surface(
+                onClick = { showSuggestionsTray = true },
+                color = Color(0xB80A0A0F),
+                shape = RoundedCornerShape(99.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                modifier = Modifier.testTag("tv_open_suggestions_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = Color.White
+                    )
+                    Text(
+                        text = "Press Down for Up Next & More Videos  •  ◀ ▶ ±10s",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
                 }
             }
         }
 
-        Column(modifier = Modifier.weight(0.32f)) {
-            Text(
-                text = "Up Next & Related",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            if (state.isLoadingRelated) {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MyTubeRed)
-                }
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(state.relatedVideos, key = { "tv_rel_${it.id}" }) { rel ->
-                        TvVideoCard(
-                            video = rel,
-                            onClick = { onRelatedClick(rel) },
-                            modifier = Modifier.fillMaxWidth()
+        // YouTube-TV-style slide-up bottom overlay with transport controls + horizontal suggestions row
+        AnimatedVisibility(
+            visible = showSuggestionsTray,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xE808080C), Color(0xFC08080C))
                         )
+                    )
+                    .padding(top = 36.dp, bottom = 22.dp)
+                    .testTag("tv_suggestions_drawer")
+            ) {
+                // Active video info + quick remote controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = video.title,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = listOf(video.channelTitle, buildMetadataLine(video))
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Back", color = Color.White)
+                        }
+                        Button(
+                            onClick = { controller.togglePlayPause() },
+                            colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
+                            modifier = Modifier.focusRequester(playFocus)
+                        ) {
+                            Icon(
+                                if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (controller.isPlaying) "Pause" else "Play")
+                        }
+                        OutlinedButton(onClick = { controller.seekBy(-10) }) {
+                            Icon(Icons.Filled.Replay10, contentDescription = null, tint = Color.White)
+                        }
+                        OutlinedButton(onClick = { controller.seekBy(10) }) {
+                            Icon(Icons.Filled.Forward10, contentDescription = null, tint = Color.White)
+                        }
+                        OutlinedButton(onClick = { controller.toggleMute() }) {
+                            Icon(
+                                if (controller.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                contentDescription = null,
+                                tint = Color.White
+                            )
+                        }
+                        OutlinedButton(onClick = { onLikeToggle(video) }) {
+                            Icon(
+                                if (state.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                contentDescription = null,
+                                tint = if (state.isLiked) MyTubeRed else Color.White
+                            )
+                        }
+                        OutlinedButton(onClick = { onSaveToggle(video) }) {
+                            Icon(
+                                if (state.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                tint = if (state.isSaved) MyTubeRed else Color.White
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onToggleAutoplay(!state.autoplayEnabled) },
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.autoplayEnabled) MyTubeRed else Color.White.copy(alpha = 0.45f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (state.autoplayEnabled) MyTubeRed.copy(alpha = 0.25f) else Color.Transparent
+                            ),
+                            modifier = Modifier.testTag("tv_autoplay_toggle")
+                        ) {
+                            Text(
+                                text = if (state.autoplayEnabled) "Auto ON" else "Auto OFF",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val countdown = state.autoplayCountdownSec
+                        val headerText = when {
+                            countdown != null -> "Up Next in ${countdown}s • More Videos"
+                            controller.hasEnded -> "Up Next • More Videos on MyTube"
+                            else -> "Up Next & More Videos"
+                        }
+                        Text(
+                            text = headerText,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                        if (countdown != null) {
+                            TextButton(onClick = onCancelAutoplay) {
+                                Text("Cancel", color = MyTubeRed)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Press Up or Back to hide",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.68f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (state.isLoadingRelated && state.relatedVideos.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MyTubeRed)
+                    }
+                } else {
+                    MaterialTheme(
+                        colorScheme = MaterialTheme.colorScheme.copy(
+                            onBackground = Color.White,
+                            onSurface = Color.White,
+                            onSurfaceVariant = Color(0xB8FFFFFF)
+                        )
+                    ) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 32.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(state.relatedVideos, key = { "tv_rel_${it.id}" }) { rel ->
+                                val isFirst = state.relatedVideos.firstOrNull()?.id == rel.id
+                                TvVideoCard(
+                                    video = rel,
+                                    onClick = {
+                                        showSuggestionsTray = false
+                                        onRelatedClick(rel)
+                                    },
+                                    modifier = if (isFirst) Modifier.focusRequester(firstSuggestionFocus) else Modifier
+                                )
+                            }
+                        }
                     }
                 }
             }

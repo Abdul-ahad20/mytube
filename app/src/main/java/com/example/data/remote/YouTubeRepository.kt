@@ -19,11 +19,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import retrofit2.HttpException
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 sealed interface ApiResult<out T> {
     data class Success<T>(val data: T, val fromCache: Boolean = false) : ApiResult<T>
@@ -36,11 +41,22 @@ class YouTubeRepository(
     private val videoCacheDao: VideoCacheDao,
     private val apiResponseCacheDao: ApiResponseCacheDao,
     private val preferencesRepository: PreferencesRepository,
-    private val moshi: Moshi
+    private val moshi: Moshi,
+    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
 ) {
     private val requestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightRequests = ConcurrentHashMap<String, Deferred<ApiResult<SearchPageResult>>>()
     private val channelAvatars = ConcurrentHashMap<String, String>()
+    private val suggestionCache = ConcurrentHashMap<String, List<String>>()
+    private val suggestClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
 
     companion object {
         private const val TAG = "MyTubeApi"
@@ -53,6 +69,56 @@ class YouTubeRepository(
     }
 
     fun hasConfiguredApiKey(): Boolean = apiKeyProvider.isConfigured()
+
+    /**
+     * Fetches real-time YouTube search autocomplete suggestions over HTTPS without spending
+     * YouTube Data API v3 quota. Returns an empty list safely on network errors.
+     */
+    suspend fun getSearchSuggestions(
+        query: String,
+        regionCode: String = "US",
+        maxResults: Int = 8
+    ): List<String> = withContext(Dispatchers.IO) {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return@withContext emptyList()
+        val safeRegion = regionCode.trim().uppercase().takeIf { it.matches(Regex("^[A-Z]{2}$")) } ?: "US"
+        val cacheKey = "$safeRegion:${cleaned.lowercase()}"
+        suggestionCache[cacheKey]?.let { return@withContext it }
+
+        val encoded = runCatching { URLEncoder.encode(cleaned, "UTF-8") }.getOrNull()
+            ?: return@withContext emptyList()
+        val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&gl=$safeRegion&q=$encoded"
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .build()
+
+        val parsed = runCatching {
+            suggestClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank() || body.length > 32_768) return@use emptyList()
+                val root = JSONArray(body)
+                if (root.length() < 2) return@use emptyList()
+                val arr = root.optJSONArray(1) ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty() && item.length <= 100) {
+                            add(item)
+                        }
+                        if (size >= maxResults) break
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        if (parsed.isNotEmpty()) {
+            if (suggestionCache.size > 120) suggestionCache.clear()
+            suggestionCache[cacheKey] = parsed
+        }
+        parsed
+    }
 
     suspend fun getMostPopular(
         regionCode: String,

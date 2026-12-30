@@ -28,12 +28,15 @@ fun handleFirestoreError(
             "authInfo",
             JSONObject().apply {
                 put("userId", user?.uid ?: "")
-                put("email", user?.email ?: "")
                 put("emailVerified", user?.isEmailVerified ?: false)
                 put("isAnonymous", user?.isAnonymous ?: false)
                 put("providerCount", user?.providerData?.size ?: 0)
             }
         )
     }
-    Log.e("FirestoreError", payload.toString(), error)
+    if (com.example.BuildConfig.DEBUG) {
+        Log.e("FirestoreError", payload.toString(), error)
+    } else {
+        Log.e("FirestoreError", payload.toString())
+    }
 }

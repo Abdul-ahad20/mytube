@@ -165,4 +165,42 @@ class ExampleRobolectricTest {
         assertEquals(1, result.size)
         assertEquals("bbbbbbbbbbb", result.first().id)
     }
+
+    @Test
+    fun `video item classifies under 5 minutes as short form`() {
+        val shortVideo = VideoItem("s1111111111", "Quick Tip", "", "c1", "Ch", "", "", durationSeconds = 59L)
+        val fourMinVideo = VideoItem("s2222222222", "Mini Clip", "", "c1", "Ch", "", "", durationSeconds = 299L)
+        val fiveMinVideo = VideoItem("l1111111111", "Full Video", "", "c1", "Ch", "", "", durationSeconds = 300L)
+        val liveStream = VideoItem("live1111111", "Live Now", "", "c1", "Ch", "", "", durationSeconds = 0L, isLive = true)
+
+        assertTrue(shortVideo.isShortForm)
+        assertFalse(shortVideo.isLongForm)
+        assertTrue(fourMinVideo.isShortForm)
+        assertFalse(fourMinVideo.isLongForm)
+        assertFalse(fiveMinVideo.isShortForm)
+        assertTrue(fiveMinVideo.isLongForm)
+        assertFalse(liveStream.isShortForm)
+        assertTrue(liveStream.isLongForm)
+    }
+
+    @Test
+    fun `recommendation and related engines exclude under 5 minute videos from normal feeds`() {
+        val recEngine = RecommendationEngine(database.personalizationDao(), database.watchHistoryDao())
+        val shortClip = VideoItem("short111111", "GTA 5 Short Clip", "", "ch1", "Gamer", "", "", 500000, durationSeconds = 45L, categoryId = "20", tags = listOf("gta"))
+        val longVideo = VideoItem("long1111111", "GTA 5 Full Gameplay", "", "ch2", "Gamer2", "", "", 10000, durationSeconds = 900L, categoryId = "20", tags = listOf("gta"))
+        val recRanked = recEngine.rankCandidates(
+            candidates = listOf(shortClip, longVideo),
+            signals = emptyList(),
+            blockedIds = emptySet(),
+            recentlyWatchedIds = emptySet()
+        )
+        assertEquals(listOf("long1111111"), recRanked.map { it.id })
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = (context.applicationContext as MyTubeApplication).container
+        val relatedEngine = RelatedVideosEngine(container.youTubeRepository, database.personalizationDao())
+        val activeLong = VideoItem("active11111", "GTA 5 Long Walkthrough", "", "ch3", "Gamer3", "", "", 20000, durationSeconds = 1200L, categoryId = "20", tags = listOf("gta"))
+        val relRanked = relatedEngine.rankRelated(activeLong, listOf(activeLong, shortClip, longVideo))
+        assertEquals(listOf("long1111111"), relRanked.map { it.id })
+    }
 }

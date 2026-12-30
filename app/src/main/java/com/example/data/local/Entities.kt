@@ -1,10 +1,19 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.core.model.VideoItem
 
-@Entity(tableName = "video_cache")
+@Entity(
+    tableName = "video_cache",
+    indices = [
+        Index(value = ["categoryId"]),
+        Index(value = ["durationSeconds"]),
+        Index(value = ["cachedAt"]),
+        Index(value = ["channelId"])
+    ]
+)
 data class VideoCacheEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -79,7 +88,10 @@ data class VideoCacheEntity(
     }
 }
 
-@Entity(tableName = "api_response_cache")
+@Entity(
+    tableName = "api_response_cache",
+    indices = [Index(value = ["fetchedAt"])]
+)
 data class ApiResponseCacheEntity(
     @PrimaryKey val cacheKey: String,
     val videoIdsJoined: String,
@@ -94,7 +106,13 @@ data class ApiResponseCacheEntity(
         if (videoIdsJoined.isBlank()) emptyList() else videoIdsJoined.split(",")
 }
 
-@Entity(tableName = "watch_history")
+@Entity(
+    tableName = "watch_history",
+    indices = [
+        Index(value = ["lastWatchedAt"]),
+        Index(value = ["categoryId"])
+    ]
+)
 data class WatchHistoryEntity(
     @PrimaryKey val videoId: String,
     val title: String,
@@ -130,7 +148,13 @@ data class WatchHistoryEntity(
     )
 }
 
-@Entity(tableName = "saved_videos")
+@Entity(
+    tableName = "saved_videos",
+    indices = [
+        Index(value = ["isSaved", "updatedAt"]),
+        Index(value = ["isLiked", "updatedAt"])
+    ]
+)
 data class SavedVideoEntity(
     @PrimaryKey val videoId: String,
     val title: String,
@@ -166,14 +190,20 @@ data class SavedVideoEntity(
     )
 }
 
-@Entity(tableName = "search_history")
+@Entity(
+    tableName = "search_history",
+    indices = [Index(value = ["timestamp"])]
+)
 data class SearchHistoryEntity(
     @PrimaryKey val normalizedQuery: String,
     val query: String,
     val timestamp: Long
 )
 
-@Entity(tableName = "interest_signals")
+@Entity(
+    tableName = "interest_signals",
+    indices = [Index(value = ["type", "score"])]
+)
 data class InterestSignalEntity(
     @PrimaryKey val key: String, // e.g., "cat:20", "ch:UC...", "topic:gta"
     val type: String, // "category", "channel", "topic"
@@ -182,7 +212,10 @@ data class InterestSignalEntity(
     val updatedAt: Long
 )
 
-@Entity(tableName = "not_interested")
+@Entity(
+    tableName = "not_interested",
+    indices = [Index(value = ["channelId"])]
+)
 data class NotInterestedEntity(
     @PrimaryKey val videoId: String,
     val channelId: String,

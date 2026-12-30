@@ -30,9 +30,56 @@ class AppContainer(context: Context) {
 
     private val moshi: Moshi = Moshi.Builder().build()
 
+    private val appContext: Context = context.applicationContext
+
+    private val signingCertSha1: String? by lazy {
+        runCatching {
+            val pm = appContext.packageManager
+            val signatures = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    appContext.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo ?: return@runCatching null
+                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+                else signingInfo.signingCertificateHistory
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(
+                    appContext.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info.signatures
+            }
+            val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return@runCatching null
+            val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    private val androidAppIdentityInterceptor = okhttp3.Interceptor { chain ->
+        val original = chain.request()
+        // Only attach Android app identity headers to Google APIs for key restriction verification
+        val enriched = if (original.url.host.equals("www.googleapis.com", ignoreCase = true)) {
+            original.newBuilder().apply {
+                header("X-Android-Package", appContext.packageName)
+                signingCertSha1?.let { sha1 ->
+                    header("X-Android-Cert", sha1)
+                }
+            }.build()
+        } else {
+            original
+        }
+        chain.proceed(enriched)
+    }
+
     private val safeLoggingInterceptor = HttpLoggingInterceptor { message ->
-        // Redact API key query parameters so secrets are never written to Logcat
-        val redacted = message.replace(Regex("key=[^&\\s]+"), "key=REDACTED")
+        // Redact API keys, auth tokens, and signing cert headers so secrets are never written to Logcat
+        val redacted = message
+            .replace(Regex("key=[^&\\s]+"), "key=REDACTED")
+            .replace(Regex("(access_token|id_token|token)=[^&\\s]+", RegexOption.IGNORE_CASE), "$1=REDACTED")
+            .replace(Regex("(?i)(authorization|cookie|set-cookie|x-android-cert):.*"), "$1: REDACTED")
         android.util.Log.d("MyTubeNet", redacted)
     }.apply {
         level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC
@@ -40,9 +87,12 @@ class AppContainer(context: Context) {
     }
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .addInterceptor(androidAppIdentityInterceptor)
         .addInterceptor(safeLoggingInterceptor)
         .build()
 
@@ -60,7 +110,8 @@ class AppContainer(context: Context) {
         videoCacheDao = database.videoCacheDao(),
         apiResponseCacheDao = database.apiResponseCacheDao(),
         preferencesRepository = preferencesRepository,
-        moshi = moshi
+        moshi = moshi,
+        okHttpClient = okHttpClient
     )
 
     val libraryRepository: LibraryRepository = LibraryRepository(

@@ -49,9 +49,12 @@ class MyTubeFirestoreRepository(context: Context) {
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
 
+    private val strictHttpsRegex = Regex("^https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/[^\\s]*)?$")
+    private val isoRegionRegex = Regex("^[A-Z]{2}$")
+
     private fun sanitizeHttpsUrl(raw: String?): String {
-        val trimmed = raw?.trim().orEmpty()
-        return if (trimmed.startsWith("https://")) trimmed.take(2048) else ""
+        val trimmed = raw?.trim().orEmpty().take(2048)
+        return if (strictHttpsRegex.matches(trimmed)) trimmed else ""
     }
 
     private fun sanitizeVideoTitle(raw: String): String =
@@ -161,10 +164,11 @@ class MyTubeFirestoreRepository(context: Context) {
             val docRef = db.collection("watch_history").document(docId)
             val existing = docRef.get().await()
             val newWatchCount = ((existing.getLong("watchCount") ?: 0L) + 1L).coerceIn(1L, 1_000_000L)
-            val resolvedPos = (positionSeconds ?: existing.getLong("positionSeconds") ?: video.resumePositionSeconds)
-                .coerceIn(0L, 864_000L)
             val resolvedDur = (video.durationSeconds.takeIf { it > 0L } ?: existing.getLong("durationSeconds") ?: 0L)
                 .coerceIn(0L, 864_000L)
+            val rawPos = (positionSeconds ?: existing.getLong("positionSeconds") ?: video.resumePositionSeconds)
+                .coerceIn(0L, 864_000L)
+            val resolvedPos = if (resolvedDur > 0L) rawPos.coerceAtMost(resolvedDur) else rawPos
 
             val data = mapOf(
                 "userId" to uid,
@@ -209,10 +213,12 @@ class MyTubeFirestoreRepository(context: Context) {
 
             val resolvedDur = if (durationSeconds > 0L) durationSeconds.coerceIn(0L, 864_000L)
             else (existing.getLong("durationSeconds") ?: 0L).coerceIn(0L, 864_000L)
+            val rawPos = positionSeconds.coerceIn(0L, 864_000L)
+            val resolvedPos = if (resolvedDur > 0L) rawPos.coerceAtMost(resolvedDur) else rawPos
 
             docRef.update(
                 mapOf(
-                    "positionSeconds" to positionSeconds.coerceIn(0L, 864_000L),
+                    "positionSeconds" to resolvedPos,
                     "durationSeconds" to resolvedDur,
                     "lastWatchedAt" to FieldValue.serverTimestamp()
                 )
@@ -359,13 +365,19 @@ class MyTubeFirestoreRepository(context: Context) {
         return try {
             val uid = requireUserId()
             val docRef = db.collection("user_preferences").document(uid)
+            val normalizedRegion = settings.regionCode.trim().uppercase(java.util.Locale.US)
+            val safeRegion = if (isoRegionRegex.matches(normalizedRegion)) normalizedRegion else "US"
+            val safeInterests = settings.selectedInterests
+                .map { it.trim().take(40) }
+                .filter { it.isNotEmpty() }
+                .take(20)
             val payload = mapOf(
                 "userId" to uid,
                 "themeMode" to settings.themeMode.name,
                 "interfaceMode" to settings.interfaceMode.name,
-                "regionCode" to settings.regionCode.ifBlank { "US" }.take(8),
+                "regionCode" to safeRegion,
                 "displayName" to sanitizeDisplayName(settings.displayName),
-                "selectedInterests" to settings.selectedInterests.take(20),
+                "selectedInterests" to safeInterests,
                 "autoplayEnabled" to settings.autoplayEnabled,
                 "reducedMotion" to settings.reducedMotion,
                 "updatedAt" to FieldValue.serverTimestamp()

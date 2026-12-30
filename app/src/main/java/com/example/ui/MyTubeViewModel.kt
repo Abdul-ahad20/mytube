@@ -69,7 +69,8 @@ data class PlayerUiState(
     val isFullscreen: Boolean = false,
     val playbackError: String? = null,
     val reloadToken: Int = 0,
-    val autoplayCountdownSec: Int? = null
+    val autoplayCountdownSec: Int? = null,
+    val autoplayEnabled: Boolean = true
 )
 
 class MyTubeViewModel(
@@ -142,6 +143,9 @@ class MyTubeViewModel(
     private val _exploreVideos = MutableStateFlow<UiState<List<VideoItem>>>(UiState.Idle)
     val exploreVideos: StateFlow<UiState<List<VideoItem>>> = _exploreVideos.asStateFlow()
 
+    private val _shortsState = MutableStateFlow<UiState<List<VideoItem>>>(UiState.Idle)
+    val shortsState: StateFlow<UiState<List<VideoItem>>> = _shortsState.asStateFlow()
+
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
@@ -157,6 +161,7 @@ class MyTubeViewModel(
     private var rawHomeShelves: List<HomeShelf> = emptyList()
     private var homeLoadJob: Job? = null
     private var exploreLoadJob: Job? = null
+    private var shortsLoadJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var searchExecJob: Job? = null
     private var relatedJob: Job? = null
@@ -168,7 +173,19 @@ class MyTubeViewModel(
         "Live Performances", "Documentaries", "Design & Art", "Coding Tutorials"
     )
 
+    private fun isNormalLongForm(video: VideoItem): Boolean =
+        video.isLive || video.durationSeconds >= VideoItem.LONG_FORM_MIN_SECONDS
+
     init {
+        viewModelScope.launch {
+            settings.collect { appSettings ->
+                _playerState.update { state ->
+                    if (state.autoplayEnabled != appSettings.autoplayEnabled) {
+                        state.copy(autoplayEnabled = appSettings.autoplayEnabled)
+                    } else state
+                }
+            }
+        }
         viewModelScope.launch {
             youTubeRepo.clearExpiredAndOldCache()
             if (authenticatedUser != null) {
@@ -405,16 +422,17 @@ class MyTubeViewModel(
             ) {
                 when (result) {
                     is ApiResult.Success -> {
-                        if (result.data.videos.isNotEmpty()) {
-                            allRemote.add(HomeShelf(id = id, title = title, category = category, videos = result.data.videos))
-                            candidatePool.addAll(result.data.videos)
+                        val longVideos = result.data.videos.filter(::isNormalLongForm)
+                        if (longVideos.isNotEmpty()) {
+                            allRemote.add(HomeShelf(id = id, title = title, category = category, videos = longVideos))
+                            candidatePool.addAll(longVideos)
                         }
                     }
                     is ApiResult.Failure -> if (firstError == null) firstError = result.error
                 }
             }
 
-            val trendingVideos = (fetched.trending as? ApiResult.Success)?.data?.videos.orEmpty()
+            val trendingVideos = (fetched.trending as? ApiResult.Success)?.data?.videos.orEmpty().filter(::isNormalLongForm)
             consume(fetched.trending, "trending", "Trending Now", null)
 
             val popularRightNow = trendingVideos.sortedByDescending { it.viewCount ?: 0L }.take(14)
@@ -431,8 +449,10 @@ class MyTubeViewModel(
             consume(fetched.news, "news", "News", VideoCategory.NEWS)
             consume(fetched.film, "film", "Film & Animation", VideoCategory.FILM)
 
-            // Build Recently Uploaded shelf by sorting fetched pool newest-first (zero extra search quota cost!)
-            val combinedUnique = (candidatePool + youTubeRepo.getCachedPool(120)).distinctBy { it.id }
+            // Build Recently Uploaded shelf strictly from long-form (>= 5 min) videos
+            val combinedUnique = (candidatePool + youTubeRepo.getCachedPool(180))
+                .distinctBy { it.id }
+                .filter(::isNormalLongForm)
             val recentlyUploaded = combinedUnique
                 .filter { it.publishedAt.isNotBlank() }
                 .sortedByDescending { it.publishedAt }
@@ -496,12 +516,13 @@ class MyTubeViewModel(
             val region = settings.value.regionCode.ifBlank { "US" }
             when (val res = youTubeRepo.getMostPopular(region, catId, 16)) {
                 is ApiResult.Success -> {
-                    if (res.data.videos.isNotEmpty()) {
+                    val longVideos = res.data.videos.filter(::isNormalLongForm)
+                    if (longVideos.isNotEmpty()) {
                         rawHomeShelves = rawHomeShelves + HomeShelf(
                             id = category.id,
                             title = category.label,
                             category = category,
-                            videos = res.data.videos
+                            videos = longVideos
                         )
                         rebuildDisplayedHomeShelves(currentOverlaySnapshot())
                     }
@@ -528,6 +549,7 @@ class MyTubeViewModel(
         val decoratedRemote = rawHomeShelves.mapNotNull { shelf ->
             val filteredVideos = shelf.videos
                 .filterNot { snap.blockedIds.contains(it.id) }
+                .filter(::isNormalLongForm)
                 .map { v ->
                     v.copy(
                         isSaved = snap.savedIds.contains(v.id),
@@ -540,13 +562,14 @@ class MyTubeViewModel(
         val combined = mutableListOf<HomeShelf>()
         if (selected == VideoCategory.ALL) {
             decoratedRemote.firstOrNull { it.id == "recommended" }?.let { combined.add(it) }
-            if (snap.continueList.isNotEmpty()) {
-                combined.add(HomeShelf("continue_watching", "Continue Watching", "Resume where you left off", null, snap.continueList))
+            val longContinue = snap.continueList.filter(::isNormalLongForm)
+            if (longContinue.isNotEmpty()) {
+                combined.add(HomeShelf("continue_watching", "Continue Watching", "Resume where you left off", null, longContinue))
             }
             decoratedRemote.firstOrNull { it.id == "trending" }?.let { combined.add(it) }
             decoratedRemote.firstOrNull { it.id == "popular" }?.let { combined.add(it) }
             decoratedRemote.firstOrNull { it.id == "recently_uploaded" }?.let { combined.add(it) }
-            val recentVideos = snap.historyList.map { it.video }.take(14)
+            val recentVideos = snap.historyList.map { it.video }.filter(::isNormalLongForm).take(14)
             if (recentVideos.isNotEmpty()) {
                 combined.add(HomeShelf("recently_watched", "Recently Watched", null, null, recentVideos))
             }
@@ -598,7 +621,7 @@ class MyTubeViewModel(
 
     fun refreshRecommendations() {
         viewModelScope.launch {
-            val pool = youTubeRepo.getCachedPool(220)
+            val pool = youTubeRepo.getCachedPool(240).filter(::isNormalLongForm)
             if (pool.isEmpty()) {
                 loadHomeFeed(forceRefresh = true)
                 return@launch
@@ -652,6 +675,7 @@ class MyTubeViewModel(
                     val blocked = libraryRepo.blockedIdsFlow.first()
                     val items = result.data.videos
                         .filterNot { blocked.contains(it.id) }
+                        .filter(::isNormalLongForm)
                         .map { it.copy(isSaved = savedIds.contains(it.id)) }
                     _exploreVideos.value = if (items.isEmpty()) UiState.Error(AppError.EmptyResults)
                     else UiState.Success(items, fromCache = result.fromCache)
@@ -661,29 +685,93 @@ class MyTubeViewModel(
         }
     }
 
+    // Dedicated Shorts Feed (strictly < 5 minutes, never mixed into normal Home/Explore/Search)
+    fun loadShortsFeed(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _shortsState.value is UiState.Success) return
+        shortsLoadJob?.cancel()
+        shortsLoadJob = viewModelScope.launch {
+            _shortsState.value = UiState.Loading
+            val region = settings.value.regionCode.ifBlank { "US" }
+            val savedIds = libraryRepo.savedIdsFlow.first() + savedVideos.value.map { it.id }.toSet()
+            val likedIds = libraryRepo.likedIdsFlow.first()
+            val blocked = libraryRepo.blockedIdsFlow.first()
+
+            val cachedShorts = youTubeRepo.getCachedPool(240)
+                .filter { it.isShortForm && it.isEmbeddable && !blocked.contains(it.id) }
+
+            val remoteRes = youTubeRepo.searchVideos(
+                query = "#shorts trending",
+                filters = SearchFilters(
+                    order = SearchSortOrder.RELEVANCE,
+                    duration = SearchDurationFilter.SHORT
+                ),
+                regionCode = region,
+                maxResults = 25,
+                forceRefresh = forceRefresh
+            )
+
+            val remoteShorts = when (remoteRes) {
+                is ApiResult.Success -> remoteRes.data.videos
+                    .filter { it.isShortForm && it.isEmbeddable && !blocked.contains(it.id) }
+                is ApiResult.Failure -> emptyList()
+            }
+
+            val merged = (remoteShorts + cachedShorts)
+                .distinctBy { it.id }
+                .map { v ->
+                    v.copy(
+                        isSaved = savedIds.contains(v.id),
+                        isLiked = likedIds.contains(v.id)
+                    )
+                }
+
+            _shortsState.value = when {
+                merged.isNotEmpty() -> UiState.Success(merged, fromCache = remoteShorts.isEmpty())
+                remoteRes is ApiResult.Failure -> UiState.Error(remoteRes.error)
+                else -> UiState.Error(AppError.EmptyResults)
+            }
+        }
+    }
+
     // Search
     fun onSearchQueryChanged(newQuery: String) {
         _searchState.update { it.copy(query = newQuery) }
         searchDebounceJob?.cancel()
+        val trimmed = newQuery.trim()
+        if (trimmed.isEmpty()) {
+            _searchState.update { it.copy(suggestions = emptyList()) }
+            return
+        }
+        val lower = trimmed.lowercase()
+        val historyMatches = searchHistory.value
+            .map { it.query }
+            .filter { it.lowercase().contains(lower) }
+            .take(4)
+        // Show matching history items immediately with zero typing lag
+        val instant = historyMatches
+            .distinctBy { s -> s.lowercase() }
+            .take(6)
+        _searchState.update { it.copy(suggestions = instant) }
+
         searchDebounceJob = viewModelScope.launch {
-            delay(280)
-            val trimmed = newQuery.trim().lowercase()
-            if (trimmed.isEmpty()) {
-                _searchState.update { it.copy(suggestions = emptyList()) }
-                return@launch
-            }
-            val historyMatches = searchHistory.value.map { it.query }.filter { it.lowercase().contains(trimmed) }
-            val topicMatches = popularTopics.filter { it.lowercase().contains(trimmed) }
+            delay(180)
+            val region = settings.value.regionCode.ifBlank { "US" }
+            val liveSuggestions = youTubeRepo.getSearchSuggestions(
+                query = trimmed,
+                regionCode = region,
+                maxResults = 8
+            )
             val cachedTitleMatches = youTubeRepo.getCachedPool(80)
+                .filter(::isNormalLongForm)
                 .map { it.title }
-                .filter { it.lowercase().contains(trimmed) }
-                .take(4)
-            _searchState.update {
-                it.copy(
-                    suggestions = (historyMatches + topicMatches + cachedTitleMatches)
-                        .distinctBy { s -> s.lowercase() }
-                        .take(8)
-                )
+                .filter { it.lowercase().contains(lower) }
+                .take(3)
+            val merged = (historyMatches + liveSuggestions + cachedTitleMatches)
+                .distinctBy { s -> s.lowercase() }
+                .take(10)
+            // Guard against stale async responses overwriting newer typing
+            if (_searchState.value.query.trim().equals(trimmed, ignoreCase = true)) {
+                _searchState.update { it.copy(suggestions = merged) }
             }
         }
     }
@@ -783,6 +871,7 @@ class MyTubeViewModel(
                     val blocked = libraryRepo.blockedIdsFlow.first()
                     val incoming = res.data.videos
                         .filterNot { blocked.contains(it.id) }
+                        .filter(::isNormalLongForm)
                         .map { it.copy(isSaved = savedIds.contains(it.id)) }
                     if (append) {
                         val existing = (_searchState.value.resultsState as? UiState.Success)?.data.orEmpty()
@@ -826,7 +915,8 @@ class MyTubeViewModel(
                 relatedVideos = emptyList(),
                 isLoadingRelated = true,
                 isSaved = video.isSaved,
-                isLiked = video.isLiked
+                isLiked = video.isLiked,
+                autoplayEnabled = settings.value.autoplayEnabled
             )
         }
         viewModelScope.launch {
@@ -865,14 +955,31 @@ class MyTubeViewModel(
     private fun loadRelatedFor(video: VideoItem) {
         relatedJob?.cancel()
         relatedJob = viewModelScope.launch {
-            _playerState.update { it.copy(isLoadingRelated = true) }
             val region = settings.value.regionCode.ifBlank { "US" }
-            val related = relatedEngine.loadRelatedVideos(video, regionCode = region, maxItems = 18)
-            val savedIds = libraryRepo.savedIdsFlow.first()
+            val savedIds = libraryRepo.savedIdsFlow.first() + savedVideos.value.map { it.id }.toSet()
+
+            // Immediately display cached context-ranked suggestions while fresh results load
+            val instant = relatedEngine.getInstantCachedRelated(video, regionCode = region, maxItems = 20)
+            if (instant.isNotEmpty()) {
+                _playerState.update { state ->
+                    if (state.activeVideo?.id == video.id) {
+                        state.copy(
+                            relatedVideos = instant.map { it.copy(isSaved = savedIds.contains(it.id)) },
+                            isLoadingRelated = false
+                        )
+                    } else state
+                }
+            } else {
+                _playerState.update { it.copy(isLoadingRelated = true) }
+            }
+
+            val related = relatedEngine.loadRelatedVideos(video, regionCode = region, maxItems = 20)
             _playerState.update { state ->
                 if (state.activeVideo?.id == video.id) {
                     state.copy(
-                        relatedVideos = related.map { it.copy(isSaved = savedIds.contains(it.id)) },
+                        relatedVideos = if (related.isNotEmpty()) {
+                            related.map { it.copy(isSaved = savedIds.contains(it.id)) }
+                        } else state.relatedVideos,
                         isLoadingRelated = false
                     )
                 } else state
@@ -915,10 +1022,14 @@ class MyTubeViewModel(
 
     fun onPlaybackEnded() {
         val nextVideo = _playerState.value.relatedVideos.firstOrNull() ?: return
-        if (!settings.value.autoplayEnabled) return
+        if (!_playerState.value.autoplayEnabled) return
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
             for (sec in 5 downTo 1) {
+                if (!_playerState.value.autoplayEnabled) {
+                    _playerState.update { it.copy(autoplayCountdownSec = null) }
+                    return@launch
+                }
                 _playerState.update { it.copy(autoplayCountdownSec = sec) }
                 delay(1000)
             }
@@ -939,7 +1050,7 @@ class MyTubeViewModel(
     fun closePlayer() {
         countdownJob?.cancel()
         relatedJob?.cancel()
-        _playerState.value = PlayerUiState()
+        _playerState.value = PlayerUiState(autoplayEnabled = settings.value.autoplayEnabled)
     }
 
     // Library & Feedback Actions
@@ -1022,6 +1133,15 @@ class MyTubeViewModel(
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {
+        if (!enabled) {
+            countdownJob?.cancel()
+        }
+        _playerState.update {
+            it.copy(
+                autoplayEnabled = enabled,
+                autoplayCountdownSec = if (!enabled) null else it.autoplayCountdownSec
+            )
+        }
         viewModelScope.launch {
             preferencesRepo.setAutoplayEnabled(enabled)
             syncPreferencesToCloud()

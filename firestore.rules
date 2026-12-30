@@ -2,58 +2,119 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Zero-trust authentication guard: requires non-anonymous, bounded UID.
     function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return request.auth != null &&
+        request.auth.uid is string &&
+        request.auth.uid.size() > 0 &&
+        request.auth.uid.size() <= 128 &&
+        (!('firebase' in request.auth.token) ||
+          !('sign_in_provider' in request.auth.token.firebase) ||
+          request.auth.token.firebase.sign_in_provider != 'anonymous');
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_-]+$');
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 160 &&
+        id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
     function isValidVideoId(id) {
-      return id is string && id.size() == 11 && id.matches('^[a-zA-Z0-9_-]{11}$');
+      return id is string &&
+        id.size() == 11 &&
+        id.matches('^[a-zA-Z0-9_-]{11}$');
     }
 
-    function isValidTimestamp(ts) {
+    // Prevents future timestamp forgery and stale backdating replay attacks.
+    function isRecentTimestamp(ts) {
+      return ts is timestamp &&
+        ts <= request.time &&
+        ts >= request.time - duration.value(5, 'm');
+    }
+
+    function isValidExistingTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
 
+    function isNonBlankString(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen &&
+        val.matches('.*\\S.*');
+    }
+
     function optString(data, key, maxLen) {
-      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) ||
+        data[key] == null ||
+        (data[key] is string && data[key].size() <= maxLen);
     }
 
     function optNumber(data, key, minVal, maxVal) {
-      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+      return !(key in data) ||
+        data[key] == null ||
+        (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
+    // Restricts URLs strictly to valid HTTPS domains (blocks http://, javascript:, data:, whitespace).
     function optHttpsUrl(data, key) {
-      return !(key in data) || data[key] == null || (
-        data[key] is string &&
-        data[key].size() <= 2048 &&
-        (data[key].size() == 0 || data[key].matches('^https://.*'))
-      );
+      return !(key in data) ||
+        data[key] == null ||
+        (
+          data[key] is string &&
+          data[key].size() <= 2048 &&
+          (
+            data[key].size() == 0 ||
+            data[key].matches('^https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/[^\\s]*)?$')
+          )
+        );
     }
 
-    function optTags(data, key, maxItems) {
-      return !(key in data) || data[key] == null || (data[key] is list && data[key].size() <= maxItems);
+    function optStringList(data, key, maxItems, maxItemLen) {
+      return !(key in data) ||
+        data[key] == null ||
+        (
+          data[key] is list &&
+          data[key].size() <= maxItems &&
+          (
+            data[key].size() == 0 ||
+            (
+              data[key][0] is string &&
+              data[key][0].size() <= maxItemLen &&
+              data[key][data[key].size() - 1] is string &&
+              data[key][data[key].size() - 1].size() <= maxItemLen
+            )
+          )
+        );
     }
 
-    function isValidUserProfile(data, userId) {
+    function optVerifiedEmail(data) {
+      return !('email' in data) ||
+        data.email == null ||
+        (
+          data.email is string &&
+          data.email.size() <= 254 &&
+          data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+          (!('email' in request.auth.token) || data.email == request.auth.token.email)
+        );
+    }
+
+    function isValidUserProfile(data, userId, isCreate) {
       return data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
         data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
-        optString(data, 'email', 254) &&
+        isNonBlankString(data.displayName, 1, 120) &&
+        optVerifiedEmail(data) &&
         optHttpsUrl(data, 'photoUrl') &&
-        isValidTimestamp(data.createdAt) &&
-        isValidTimestamp(data.updatedAt);
+        (isCreate ? isRecentTimestamp(data.createdAt) : isValidExistingTimestamp(data.createdAt)) &&
+        isRecentTimestamp(data.updatedAt);
     }
 
-    function isValidWatchHistory(data) {
+    function isValidWatchHistory(data, isCreate) {
       return data.keys().hasOnly([
           'userId', 'videoId', 'title', 'description', 'channelId', 'channelTitle',
           'thumbnailUrl', 'publishedAt', 'viewCount', 'durationSeconds', 'categoryId',
@@ -62,7 +123,7 @@ service cloud.firestore {
         data.keys().hasAll(['userId', 'videoId', 'title', 'durationSeconds', 'positionSeconds', 'watchCount', 'lastWatchedAt']) &&
         data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
         isValidVideoId(data.videoId) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        isNonBlankString(data.title, 1, 300) &&
         optString(data, 'description', 4000) &&
         optString(data, 'channelId', 128) &&
         optString(data, 'channelTitle', 160) &&
@@ -71,13 +132,15 @@ service cloud.firestore {
         optNumber(data, 'viewCount', 0, 1000000000000) &&
         data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 864000 &&
         optString(data, 'categoryId', 32) &&
-        optTags(data, 'tags', 25) &&
+        optStringList(data, 'tags', 25, 64) &&
         data.positionSeconds is number && data.positionSeconds >= 0 && data.positionSeconds <= 864000 &&
+        (data.durationSeconds == 0 || data.positionSeconds <= data.durationSeconds + 5) &&
         data.watchCount is number && data.watchCount >= 1 && data.watchCount <= 1000000 &&
-        isValidTimestamp(data.lastWatchedAt);
+        (!isCreate || data.watchCount == 1) &&
+        isRecentTimestamp(data.lastWatchedAt);
     }
 
-    function isValidSavedVideo(data) {
+    function isValidSavedVideo(data, isCreate) {
       return data.keys().hasOnly([
           'userId', 'videoId', 'title', 'description', 'channelId', 'channelTitle',
           'thumbnailUrl', 'publishedAt', 'viewCount', 'durationSeconds', 'categoryId',
@@ -86,7 +149,7 @@ service cloud.firestore {
         data.keys().hasAll(['userId', 'videoId', 'title', 'isSaved', 'isLiked', 'savedAt', 'updatedAt']) &&
         data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
         isValidVideoId(data.videoId) &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        isNonBlankString(data.title, 1, 300) &&
         optString(data, 'description', 4000) &&
         optString(data, 'channelId', 128) &&
         optString(data, 'channelTitle', 160) &&
@@ -95,11 +158,12 @@ service cloud.firestore {
         optNumber(data, 'viewCount', 0, 1000000000000) &&
         optNumber(data, 'durationSeconds', 0, 864000) &&
         optString(data, 'categoryId', 32) &&
-        optTags(data, 'tags', 25) &&
+        optStringList(data, 'tags', 25, 64) &&
         data.isSaved is bool &&
         data.isLiked is bool &&
-        isValidTimestamp(data.savedAt) &&
-        isValidTimestamp(data.updatedAt);
+        (!isCreate || data.isSaved || data.isLiked) &&
+        (isCreate ? isRecentTimestamp(data.savedAt) : isValidExistingTimestamp(data.savedAt)) &&
+        isRecentTimestamp(data.updatedAt);
     }
 
     function isValidUserPreferences(data, userId) {
@@ -114,20 +178,29 @@ service cloud.firestore {
         data.userId == userId &&
         data.themeMode in ['DARK', 'LIGHT', 'SYSTEM'] &&
         data.interfaceMode in ['AUTO', 'PHONE', 'TV'] &&
-        data.regionCode is string && data.regionCode.size() >= 2 && data.regionCode.size() <= 8 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.regionCode is string && data.regionCode.matches('^[A-Z]{2}$') &&
+        isNonBlankString(data.displayName, 1, 120) &&
         data.selectedInterests is list && data.selectedInterests.size() <= 20 &&
+        (
+          data.selectedInterests.size() == 0 ||
+          (
+            data.selectedInterests[0] is string &&
+            data.selectedInterests[0].size() <= 40 &&
+            data.selectedInterests[data.selectedInterests.size() - 1] is string &&
+            data.selectedInterests[data.selectedInterests.size() - 1].size() <= 40
+          )
+        ) &&
         data.autoplayEnabled is bool &&
         data.reducedMotion is bool &&
-        isValidTimestamp(data.updatedAt);
+        isRecentTimestamp(data.updatedAt);
     }
 
     match /users/{userId} {
       allow get: if isOwner(userId);
       allow list: if false;
-      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(request.resource.data, userId);
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data, userId, true);
       allow update: if isOwner(userId) &&
-        isValidUserProfile(request.resource.data, userId) &&
+        isValidUserProfile(request.resource.data, userId, false) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.createdAt == resource.data.createdAt &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
@@ -139,14 +212,16 @@ service cloud.firestore {
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isSignedIn() &&
         isValidId(docId) &&
-        isValidWatchHistory(request.resource.data) &&
+        isValidWatchHistory(request.resource.data, true) &&
         request.resource.data.userId == request.auth.uid &&
         docId == request.auth.uid + '_' + request.resource.data.videoId;
       allow update: if isSignedIn() &&
         resource.data.userId == request.auth.uid &&
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.videoId == resource.data.videoId &&
-        isValidWatchHistory(request.resource.data) &&
+        request.resource.data.watchCount >= resource.data.watchCount &&
+        request.resource.data.watchCount <= resource.data.watchCount + 1 &&
+        isValidWatchHistory(request.resource.data, false) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'title', 'description', 'channelId', 'channelTitle', 'thumbnailUrl',
           'publishedAt', 'viewCount', 'durationSeconds', 'categoryId', 'tags',
@@ -160,14 +235,14 @@ service cloud.firestore {
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isSignedIn() &&
         isValidId(docId) &&
-        isValidSavedVideo(request.resource.data) &&
+        isValidSavedVideo(request.resource.data, true) &&
         request.resource.data.userId == request.auth.uid &&
         docId == request.auth.uid + '_' + request.resource.data.videoId;
       allow update: if isSignedIn() &&
         resource.data.userId == request.auth.uid &&
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.videoId == resource.data.videoId &&
-        isValidSavedVideo(request.resource.data) &&
+        isValidSavedVideo(request.resource.data, false) &&
         request.resource.data.savedAt == resource.data.savedAt &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'title', 'description', 'channelId', 'channelTitle', 'thumbnailUrl',
@@ -180,7 +255,7 @@ service cloud.firestore {
     match /user_preferences/{userId} {
       allow get: if isOwner(userId);
       allow list: if false;
-      allow create: if isOwner(userId) && isValidId(userId) && isValidUserPreferences(request.resource.data, userId);
+      allow create: if isOwner(userId) && isValidUserPreferences(request.resource.data, userId);
       allow update: if isOwner(userId) &&
         resource.data.userId == request.auth.uid &&
         isValidUserPreferences(request.resource.data, userId) &&
@@ -192,6 +267,7 @@ service cloud.firestore {
       allow delete: if isOwner(userId);
     }
 
+    // Default deny for any unknown collection or nested subcollection.
     match /{document=**} {
       allow read, write: if false;
     }

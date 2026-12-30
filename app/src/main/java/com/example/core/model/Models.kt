@@ -30,6 +30,16 @@ data class VideoItem(
         get() = if (durationSeconds > 0L && resumePositionSeconds > 0L) {
             (resumePositionSeconds.toFloat() / durationSeconds.toFloat()).coerceIn(0f, 1f)
         } else 0f
+
+    val isShortForm: Boolean
+        get() = !isLive && durationSeconds in 1L until LONG_FORM_MIN_SECONDS
+
+    val isLongForm: Boolean
+        get() = isLive || durationSeconds == 0L || durationSeconds >= LONG_FORM_MIN_SECONDS
+
+    companion object {
+        const val LONG_FORM_MIN_SECONDS = 300L
+    }
 }
 
 @Immutable

@@ -1,8 +1,12 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -38,6 +42,10 @@ class YouTubePlayerController {
         internal set
     var isPlaying by mutableStateOf(false)
         internal set
+    var isPaused by mutableStateOf(false)
+        internal set
+    var hasEnded by mutableStateOf(false)
+        internal set
     var isBuffering by mutableStateOf(true)
         internal set
     var isMuted by mutableStateOf(false)
@@ -66,11 +74,18 @@ class YouTubePlayerController {
     }
 
     fun seekBy(deltaSeconds: Long) {
-        val target = (currentSeconds + deltaSeconds).coerceIn(
+        val safeDelta = deltaSeconds.coerceIn(-600L, 600L)
+        val optimisticTarget = (currentSeconds + safeDelta).coerceIn(
             0L,
             durationSeconds.takeIf { it > 0 } ?: Long.MAX_VALUE
         )
-        seekTo(target)
+        currentSeconds = optimisticTarget
+        webView?.post {
+            webView?.evaluateJavascript(
+                "if (window.ytSeekBy) { window.ytSeekBy($safeDelta); } else if (window.ytSeekTo) { window.ytSeekTo($optimisticTarget); }",
+                null
+            )
+        }
     }
 
     fun toggleMute() {
@@ -88,6 +103,77 @@ class YouTubePlayerController {
     }
 }
 
+/**
+ * Container FrameLayout that listens for single-tap and double-tap gestures across the player
+ * surface while letting every MotionEvent pass untouched to the underlying YouTube WebView.
+ */
+private class PlayerGestureFrameLayout(
+    context: Context,
+    private val onSingleTap: () -> Unit,
+    private val onDoubleTapZone: (deltaSeconds: Long) -> Unit,
+    private val onSwipeUp: () -> Unit,
+    private val onSwipeDown: () -> Unit
+) : FrameLayout(context) {
+
+    var latestOnSingleTap: () -> Unit = onSingleTap
+    var latestOnDoubleTapZone: (deltaSeconds: Long) -> Unit = onDoubleTapZone
+    var latestOnSwipeUp: () -> Unit = onSwipeUp
+    var latestOnSwipeDown: () -> Unit = onSwipeDown
+
+    private val swipeThresholdPx = 72f * context.resources.displayMetrics.density
+    private val swipeVelocityThresholdPx = 120f * context.resources.displayMetrics.density
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                latestOnSingleTap()
+                return false
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val w = width.coerceAtLeast(1).toFloat()
+                val ratio = e.x / w
+                when {
+                    ratio < 0.38f -> latestOnDoubleTapZone(-10L)
+                    ratio > 0.62f -> latestOnDoubleTapZone(10L)
+                    else -> latestOnDoubleTapZone(0L) // Center zone = toggle play/pause
+                }
+                return false
+            }
+
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 == null) return false
+                val diffY = e2.y - e1.y
+                val diffX = e2.x - e1.x
+                val isVertical = kotlin.math.abs(diffY) > kotlin.math.abs(diffX) * 1.35f
+                if (isVertical &&
+                    kotlin.math.abs(diffY) > swipeThresholdPx &&
+                    kotlin.math.abs(velocityY) > swipeVelocityThresholdPx
+                ) {
+                    if (diffY < 0f) {
+                        latestOnSwipeUp()
+                    } else {
+                        latestOnSwipeDown()
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+    )
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubeIFramePlayer(
@@ -99,7 +185,11 @@ fun YouTubeIFramePlayer(
     onError: (String) -> Unit,
     modifier: Modifier = Modifier,
     reloadKey: Int = 0,
-    onCustomFullscreenChanged: ((Boolean) -> Unit)? = null
+    onCustomFullscreenChanged: ((Boolean) -> Unit)? = null,
+    onDoubleTapSeek: ((deltaSeconds: Long) -> Unit)? = null,
+    onSingleTapOverlay: (() -> Unit)? = null,
+    onSwipeUp: (() -> Unit)? = null,
+    onSwipeDown: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -107,6 +197,10 @@ fun YouTubeIFramePlayer(
     val latestOnEnded by rememberUpdatedState(onEnded)
     val latestOnError by rememberUpdatedState(onError)
     val latestOnFullscreen by rememberUpdatedState(onCustomFullscreenChanged)
+    val latestOnDoubleTapSeek by rememberUpdatedState(onDoubleTapSeek)
+    val latestOnSingleTapOverlay by rememberUpdatedState(onSingleTapOverlay)
+    val latestOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val latestOnSwipeDown by rememberUpdatedState(onSwipeDown)
 
     val safeVideoId = remember(videoId) { videoId.takeIf { FormatUtils.isValidVideoId(it) } }
     if (safeVideoId == null) {
@@ -117,10 +211,11 @@ fun YouTubeIFramePlayer(
         return
     }
 
-    // Use the app's own HTTPS package-domain origin as required by YouTube's Android WebView embed policy
-    // to prevent Error 150 / 152 / 153 from missing or rejected Referer headers.
+    // Use the app's own strictly validated HTTPS package-domain origin as required by YouTube's
+    // Android WebView embed policy to prevent Error 150 / 152 / 153 from missing Referer headers.
     val originUrl = remember(context.packageName) {
-        "https://${context.packageName}"
+        val cleanPkg = context.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        "https://${cleanPkg.ifBlank { "mytube.app" }}"
     }
     val loadTag = remember(safeVideoId, reloadKey) { "${safeVideoId}_$reloadKey" }
     val safeStart = remember(safeVideoId, reloadKey) { startSeconds.coerceAtLeast(0L) }
@@ -159,6 +254,8 @@ fun YouTubeIFramePlayer(
         controller.isReady = false
         controller.isBuffering = true
         controller.isPlaying = false
+        controller.isPaused = false
+        controller.hasEnded = false
         controller.currentSeconds = safeStart
         controller.durationSeconds = 0L
         onDispose {
@@ -167,6 +264,8 @@ fun YouTubeIFramePlayer(
             customViewRef = null
             controller.webView = null
             controller.isPlaying = false
+            controller.isPaused = false
+            controller.hasEnded = false
             controller.isBuffering = false
             webViewRef?.apply {
                 evaluateJavascript("window.ytDestroy && window.ytDestroy();", null)
@@ -185,7 +284,20 @@ fun YouTubeIFramePlayer(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            val container = FrameLayout(ctx).apply {
+            val container = PlayerGestureFrameLayout(
+                context = ctx,
+                onSingleTap = { latestOnSingleTapOverlay?.invoke() },
+                onDoubleTapZone = { delta ->
+                    if (delta == 0L) {
+                        controller.togglePlayPause()
+                    } else {
+                        controller.seekBy(delta)
+                        latestOnDoubleTapSeek?.invoke(delta)
+                    }
+                },
+                onSwipeUp = { latestOnSwipeUp?.invoke() },
+                onSwipeDown = { latestOnSwipeDown?.invoke() }
+            ).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -211,6 +323,9 @@ fun YouTubeIFramePlayer(
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     allowFileAccess = false
                     allowContentAccess = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        safeBrowsingEnabled = true
+                    }
                     cacheMode = WebSettings.LOAD_DEFAULT
                     setSupportZoom(false)
                     builtInZoomControls = false
@@ -224,7 +339,9 @@ fun YouTubeIFramePlayer(
                             post {
                                 controller.isReady = true
                                 controller.isBuffering = false
-                                if (duration > 0) controller.durationSeconds = duration.toLong()
+                                if (duration.isFinite() && duration > 0.0) {
+                                    controller.durationSeconds = duration.toLong().coerceAtMost(864_000L)
+                                }
                             }
                         }
 
@@ -234,15 +351,20 @@ fun YouTubeIFramePlayer(
                                 when (stateCode) {
                                     1 -> { // PLAYING
                                         controller.isPlaying = true
+                                        controller.isPaused = false
+                                        controller.hasEnded = false
                                         controller.isBuffering = false
                                     }
                                     2 -> { // PAUSED
                                         controller.isPlaying = false
+                                        controller.isPaused = true
                                         controller.isBuffering = false
                                     }
                                     3 -> controller.isBuffering = true
                                     0 -> { // ENDED
                                         controller.isPlaying = false
+                                        controller.isPaused = false
+                                        controller.hasEnded = true
                                         controller.isBuffering = false
                                         latestOnEnded()
                                     }
@@ -253,8 +375,8 @@ fun YouTubeIFramePlayer(
                         @JavascriptInterface
                         fun onTimeUpdate(current: Double, duration: Double) {
                             post {
-                                val cur = current.toLong().coerceAtLeast(0L)
-                                val dur = duration.toLong().coerceAtLeast(0L)
+                                val cur = if (current.isFinite()) current.toLong().coerceIn(0L, 864_000L) else 0L
+                                val dur = if (duration.isFinite()) duration.toLong().coerceIn(0L, 864_000L) else 0L
                                 controller.currentSeconds = cur
                                 if (dur > 0L) controller.durationSeconds = dur
                                 latestOnProgress(cur, dur)
@@ -319,22 +441,29 @@ fun YouTubeIFramePlayer(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val url = request?.url ?: return false
+                        val url = request?.url ?: return true
                         val scheme = url.scheme.orEmpty().lowercase()
                         val host = url.host.orEmpty().lowercase()
-                        if (scheme == "about" || scheme == "data" || scheme == "blob") return false
-                        if (host == ctx.packageName.lowercase()) return false
-                        val isAllowedEmbed = (host == "www.youtube.com" ||
-                            host == "youtube.com" ||
-                            host == "www.youtube-nocookie.com" ||
-                            host == "m.youtube.com") &&
-                            url.path.orEmpty().startsWith("/embed")
+                        if (scheme == "about" || scheme == "blob") return false
+                        if (scheme == "file" || scheme == "content" || scheme == "javascript" || scheme == "intent") {
+                            return true
+                        }
+                        if (scheme == "https" && host == ctx.packageName.lowercase()) return false
+                        val isAllowedEmbed = scheme == "https" && (
+                            host == "www.youtube.com" ||
+                                host == "youtube.com" ||
+                                host == "www.youtube-nocookie.com" ||
+                                host == "m.youtube.com"
+                            ) && url.path.orEmpty().startsWith("/embed")
                         return if (isAllowedEmbed) {
                             false
-                        } else {
+                        } else if (scheme == "https") {
                             runCatching {
                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, url))
                             }
+                            true
+                        } else {
+                            // Block any non-HTTPS external scheme redirection
                             true
                         }
                     }
@@ -367,6 +496,17 @@ fun YouTubeIFramePlayer(
             container
         },
         update = { container ->
+            container.latestOnSingleTap = { latestOnSingleTapOverlay?.invoke() }
+            container.latestOnSwipeUp = { latestOnSwipeUp?.invoke() }
+            container.latestOnSwipeDown = { latestOnSwipeDown?.invoke() }
+            container.latestOnDoubleTapZone = { delta ->
+                if (delta == 0L) {
+                    controller.togglePlayPause()
+                } else {
+                    controller.seekBy(delta)
+                    latestOnDoubleTapSeek?.invoke(delta)
+                }
+            }
             val webView = webViewRef ?: container.getChildAt(0) as? WebView
             if (webView != null) {
                 controller.webView = webView
@@ -375,6 +515,8 @@ fun YouTubeIFramePlayer(
                     controller.isReady = false
                     controller.isBuffering = true
                     controller.isPlaying = false
+                    controller.isPaused = false
+                    controller.hasEnded = false
                     controller.currentSeconds = safeStart
                     controller.durationSeconds = 0L
                     webView.loadDataWithBaseURL(
@@ -392,7 +534,7 @@ fun YouTubeIFramePlayer(
 
 private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUrl: String): String {
     // videoId is strictly regex-validated ^[a-zA-Z0-9_-]{11}$ before reaching this function
-    val safeOrigin = originUrl.replace("'", "")
+    val safeOrigin = originUrl.replace(Regex("[^a-zA-Z0-9.:/_-]"), "")
     return """
         <!DOCTYPE html>
         <html>
@@ -400,6 +542,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <meta name="referrer" content="strict-origin-when-cross-origin">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://*.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; img-src https://*.ytimg.com https://*.ggpht.com https://*.youtube.com data:; media-src https://*.googlevideo.com https://*.youtube.com blob:; connect-src https://*.youtube.com https://*.googlevideo.com https://*.googleapis.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://m.youtube.com; object-src 'none'; base-uri 'none';">
           <style>
             html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
             #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
@@ -446,8 +589,10 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                   controls: 1,
                   enablejsapi: 1,
                   rel: 0,
+                  iv_load_policy: 3,
+                  modestbranding: 1,
                   playsinline: 1,
-                  fs: 1,
+                  fs: 0,
                   start: $startSeconds,
                   origin: '$safeOrigin',
                   widget_referrer: '$safeOrigin'
@@ -484,6 +629,18 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
             window.ytPlay = function() { try { if (player && player.playVideo) player.playVideo(); } catch (_) {} };
             window.ytPause = function() { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {} };
             window.ytSeekTo = function(sec) { try { if (player && player.seekTo) player.seekTo(sec, true); } catch (_) {} };
+            window.ytSeekBy = function(delta) {
+              try {
+                if (player && player.getCurrentTime && player.seekTo) {
+                  var cur = Number(player.getCurrentTime()) || 0;
+                  var dur = Number(player.getDuration ? player.getDuration() : 0) || 0;
+                  var target = Math.max(0, cur + delta);
+                  if (dur > 0) target = Math.min(dur, target);
+                  player.seekTo(target, true);
+                  if (window.MyTubeBridge) MyTubeBridge.onTimeUpdate(target, dur);
+                }
+              } catch (_) {}
+            };
             window.ytMute = function() { try { if (player && player.mute) player.mute(); } catch (_) {} };
             window.ytUnmute = function() { try { if (player && player.unMute) player.unMute(); } catch (_) {} };
             window.ytSetVolume = function(v) { try { if (player && player.setVolume) player.setVolume(v); } catch (_) {} };

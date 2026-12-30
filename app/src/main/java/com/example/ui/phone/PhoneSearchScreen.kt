@@ -1,12 +1,12 @@
 package com.example.ui.phone
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,10 +25,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,10 +41,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -61,12 +65,11 @@ import com.example.ui.components.ErrorStateView
 import com.example.ui.components.SkeletonVideoList
 import com.example.ui.components.VideoRowCard
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhoneSearchScreen(
     state: SearchUiState,
     recentSearches: List<SearchHistoryItem>,
-    popularTopics: List<String>,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String?) -> Unit,
     onClearInput: () -> Unit,
@@ -84,6 +87,39 @@ fun PhoneSearchScreen(
     modifier: Modifier = Modifier
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
+    var pendingDeleteQuery by remember { mutableStateOf<String?>(null) }
+
+    pendingDeleteQuery?.let { queryToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteQuery = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Remove from search history?") },
+            text = { Text("\"$queryToDelete\"") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveHistory(queryToDelete)
+                        pendingDeleteQuery = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_search_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteQuery = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -173,14 +209,18 @@ fun PhoneSearchScreen(
             }
         }
 
-        // Suggestions while typing
-        if (state.suggestions.isNotEmpty() && state.query != state.submittedQuery) {
+        // Live autocomplete suggestions while typing
+        val isActivelyTyping = state.query.isNotBlank() &&
+            !state.query.trim().equals(state.submittedQuery.trim(), ignoreCase = true)
+        if (state.suggestions.isNotEmpty() && isActivelyTyping) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .testTag("search_suggestions_list")
             ) {
-                items(state.suggestions, key = { it }) { suggestion ->
+                items(state.suggestions, key = { "sug_${it.lowercase()}" }) { suggestion ->
+                    val isRecent = recentSearches.any { it.query.equals(suggestion, ignoreCase = true) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -188,13 +228,13 @@ fun PhoneSearchScreen(
                                 keyboard?.hide()
                                 onSubmitSearch(suggestion)
                             }
-                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                            .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Search,
+                            imageVector = if (isRecent) Icons.Filled.History else Icons.Filled.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isRecent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -206,26 +246,62 @@ fun PhoneSearchScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Icon(
-                            imageVector = Icons.Filled.NorthWest,
-                            contentDescription = "Use suggestion",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        IconButton(
+                            onClick = { onQueryChange(suggestion) },
+                            modifier = Modifier.testTag("fill_suggestion_${suggestion.take(16)}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.NorthWest,
+                                contentDescription = "Fill suggestion into search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
             return@Column
         }
 
-        // Results / History / Topics
+        // Results / Search History Only
         when (val results = state.resultsState) {
             UiState.Idle -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (recentSearches.isNotEmpty()) {
+                if (recentSearches.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "No recent searches yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Videos you search for will appear here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("search_history_list")
+                    ) {
                         item {
                             Row(
                                 modifier = Modifier
@@ -251,11 +327,17 @@ fun PhoneSearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        keyboard?.hide()
-                                        onSubmitSearch(item.query)
-                                    }
-                                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    .combinedClickable(
+                                        onClick = {
+                                            keyboard?.hide()
+                                            onSubmitSearch(item.query)
+                                        },
+                                        onLongClick = {
+                                            pendingDeleteQuery = item.query
+                                        }
+                                    )
+                                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                                    .testTag("search_history_item_${item.query}"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -274,53 +356,16 @@ fun PhoneSearchScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
-                                    onClick = { onRemoveHistory(item.query) },
-                                    modifier = Modifier.testTag("delete_search_${item.query}")
+                                    onClick = { onQueryChange(item.query) },
+                                    modifier = Modifier.testTag("fill_history_${item.query}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Remove ${item.query}",
+                                        imageVector = Icons.Filled.NorthWest,
+                                        contentDescription = "Edit ${item.query}",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.TrendingUp,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Explore Popular Topics",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        ) {
-                            popularTopics.forEach { topic ->
-                                SuggestionChip(
-                                    onClick = {
-                                        keyboard?.hide()
-                                        onSubmitSearch(topic)
-                                    },
-                                    label = { Text(topic) }
-                                )
                             }
                         }
                     }
@@ -364,7 +409,12 @@ fun PhoneSearchScreen(
                             )
                         )
                     }
-                    items(SearchDurationFilter.entries.filter { it != SearchDurationFilter.ANY }, key = { it.apiValue }) { dur ->
+                    items(
+                        SearchDurationFilter.entries.filter {
+                            it != SearchDurationFilter.ANY && it != SearchDurationFilter.SHORT
+                        },
+                        key = { it.apiValue }
+                    ) { dur ->
                         FilterChip(
                             selected = state.filters.duration == dur,
                             onClick = {

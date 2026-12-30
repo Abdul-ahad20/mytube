@@ -24,16 +24,16 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -73,12 +73,12 @@ import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signInWithGoogle
 import com.example.ui.auth.signOutFromMyTube
 import com.example.ui.components.MyTubeBrandMark
-import com.example.ui.phone.PhoneExploreScreen
 import com.example.ui.phone.PhoneHomeScreen
 import com.example.ui.phone.PhoneLibraryScreen
 import com.example.ui.phone.PhonePlayerScreen
 import com.example.ui.phone.PhoneProfileScreen
 import com.example.ui.phone.PhoneSearchScreen
+import com.example.ui.phone.PhoneShortsScreen
 import com.example.ui.theme.MyTubeTheme
 import com.example.ui.tv.TvMyTubeApp
 import com.google.firebase.Firebase
@@ -94,7 +94,7 @@ enum class PhoneTab(
     val unselectedIcon: ImageVector
 ) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home),
-    EXPLORE("Explore", Icons.Filled.Explore, Icons.Outlined.Explore),
+    SHORTS("Shorts", Icons.Rounded.Bolt, Icons.Outlined.Bolt),
     SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search),
     LIBRARY("Library", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person)
@@ -210,6 +210,7 @@ private fun AuthenticatedMyTubeApp(
     )
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val shortsState by viewModel.shortsState.collectAsStateWithLifecycle()
     val exploreCat by viewModel.exploreCategory.collectAsStateWithLifecycle()
     val exploreVideos by viewModel.exploreVideos.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
@@ -237,19 +238,23 @@ private fun AuthenticatedMyTubeApp(
     }
 
     val shareVideo: (VideoItem) -> Unit = { video ->
-        val url = "https://www.youtube.com/watch?v=${video.id}"
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, video.title)
-            putExtra(Intent.EXTRA_TEXT, "${video.title}\n$url")
+        if (com.example.core.util.FormatUtils.isValidVideoId(video.id)) {
+            val url = "https://www.youtube.com/watch?v=${video.id}"
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, video.title)
+                putExtra(Intent.EXTRA_TEXT, "${video.title}\n$url")
+            }
+            runCatching { context.startActivity(Intent.createChooser(intent, "Share video")) }
         }
-        runCatching { context.startActivity(Intent.createChooser(intent, "Share video")) }
     }
 
     val openInYouTube: (VideoItem) -> Unit = { video ->
-        val url = Uri.parse("https://www.youtube.com/watch?v=${video.id}")
-        val intent = Intent(Intent.ACTION_VIEW, url)
-        runCatching { context.startActivity(intent) }
+        if (com.example.core.util.FormatUtils.isValidVideoId(video.id)) {
+            val url = Uri.parse("https://www.youtube.com/watch?v=${video.id}")
+            val intent = Intent(Intent.ACTION_VIEW, url)
+            runCatching { context.startActivity(intent) }
+        }
     }
 
     val userPhotoUrl = user.photoUrl?.toString()
@@ -267,21 +272,23 @@ private fun AuthenticatedMyTubeApp(
             if (useTvUi) {
                 TvMyTubeApp(
                     homeState = homeState,
+                    shortsState = shortsState,
                     exploreCategory = exploreCat,
                     exploreVideos = exploreVideos,
                     searchState = searchState,
                     searchHistory = searchHistory,
-                    popularTopics = viewModel.popularTopics,
                     watchHistory = watchHistory,
                     continueWatching = continueWatching,
                     savedVideos = savedVideos,
                     playerState = playerState,
                     settings = settings,
                     personalization = personalization,
+                    onLoadShorts = viewModel::loadShortsFeed,
                     onSelectExploreCategory = viewModel::selectExploreCategory,
                     onSearchQueryChange = viewModel::onSearchQueryChanged,
                     onSearchSubmit = viewModel::submitSearch,
                     onClearSearch = viewModel::clearSearchInput,
+                    onRemoveSearchHistory = viewModel::removeSearchHistoryItem,
                     onRefreshHome = { viewModel.loadHomeFeed(forceRefresh = true) },
                     onRefreshRecommendations = viewModel::refreshRecommendations,
                     onOpenVideo = viewModel::openVideo,
@@ -290,6 +297,7 @@ private fun AuthenticatedMyTubeApp(
                     onPlaybackEnded = viewModel::onPlaybackEnded,
                     onPlaybackError = viewModel::onPlaybackError,
                     onRetryPlayback = viewModel::retryPlayback,
+                    onCancelAutoplay = viewModel::cancelAutoplay,
                     onSaveToggle = viewModel::toggleSaveVideo,
                     onLikeToggle = viewModel::toggleLikeVideo,
                     onOpenInYouTube = openInYouTube,
@@ -331,6 +339,7 @@ private fun AuthenticatedMyTubeApp(
                         onEnded = viewModel::onPlaybackEnded,
                         onError = viewModel::onPlaybackError,
                         onRetryPlayback = viewModel::retryPlayback,
+                        onToggleAutoplay = viewModel::setAutoplayEnabled,
                         onCancelAutoplay = viewModel::cancelAutoplay,
                         onToggleFullscreen = viewModel::setFullscreen,
                         onSaveToggle = viewModel::toggleSaveVideo,
@@ -412,20 +421,18 @@ private fun AuthenticatedMyTubeApp(
                                     onShare = shareVideo,
                                     onOpenInYouTube = openInYouTube
                                 )
-                                PhoneTab.EXPLORE -> PhoneExploreScreen(
-                                    selectedCategory = exploreCat,
-                                    videosState = exploreVideos,
-                                    onCategorySelected = viewModel::selectExploreCategory,
-                                    onVideoClick = viewModel::openVideo,
+                                PhoneTab.SHORTS -> PhoneShortsScreen(
+                                    shortsState = shortsState,
+                                    onLoadShorts = viewModel::loadShortsFeed,
+                                    onLikeToggle = viewModel::toggleLikeVideo,
                                     onSaveToggle = viewModel::toggleSaveVideo,
-                                    onNotInterested = viewModel::markNotInterested,
+                                    onShare = shareVideo,
                                     onOpenInYouTube = openInYouTube,
                                     onOpenLibrary = { openLibraryAt(LibraryTab.SAVED) }
                                 )
                                 PhoneTab.SEARCH -> PhoneSearchScreen(
                                     state = searchState,
                                     recentSearches = searchHistory,
-                                    popularTopics = viewModel.popularTopics,
                                     onQueryChange = viewModel::onSearchQueryChanged,
                                     onSubmitSearch = viewModel::submitSearch,
                                     onClearInput = viewModel::clearSearchInput,
@@ -452,7 +459,7 @@ private fun AuthenticatedMyTubeApp(
                                     onRemoveSaved = viewModel::removeSavedVideo,
                                     onSaveToggle = viewModel::toggleSaveVideo,
                                     onOpenInYouTube = openInYouTube,
-                                    onExploreClick = { currentTab = PhoneTab.EXPLORE }
+                                    onExploreClick = { currentTab = PhoneTab.HOME }
                                 )
                                 PhoneTab.PROFILE -> PhoneProfileScreen(
                                     settings = settings,

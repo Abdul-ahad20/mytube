@@ -16,8 +16,13 @@ class ApiKeyProvider {
     private fun isValidCandidate(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
         val trimmed = raw.trim()
-        if (trimmed == "MY_YOUTUBE_API_KEY" || trimmed == "YOUR_API_KEY") return false
-        return trimmed.length >= 20
+        if (trimmed.equals("MY_YOUTUBE_API_KEY", ignoreCase = true) ||
+            trimmed.equals("YOUR_API_KEY", ignoreCase = true) ||
+            trimmed.equals("REPLACE_ME", ignoreCase = true) ||
+            trimmed.startsWith("TODO", ignoreCase = true)
+        ) return false
+        return trimmed.length in 24..128 &&
+            trimmed.all { it.isLetterOrDigit() || it == '_' || it == '-' }
     }
 
     fun getConfiguredKey(): String? {
