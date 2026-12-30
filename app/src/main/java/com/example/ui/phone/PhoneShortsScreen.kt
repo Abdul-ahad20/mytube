@@ -1,7 +1,12 @@
 package com.example.ui.phone
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,17 +17,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bolt
@@ -39,13 +45,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.core.model.UiState
 import com.example.core.model.VideoItem
 import com.example.core.util.FormatUtils
@@ -66,6 +76,10 @@ fun PhoneShortsScreen(
     onOpenLibrary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    // Single warm player instance reused across ALL Shorts swipes for instant ~250ms transitions!
+    val sharedController = remember { YouTubePlayerController() }
+
     LaunchedEffect(Unit) {
         if (shortsState is UiState.Idle) {
             onLoadShorts(false)
@@ -105,6 +119,43 @@ fun PhoneShortsScreen(
             is UiState.Success -> {
                 val shorts = shortsState.data
                 val pagerState = rememberPagerState(pageCount = { shorts.size })
+                val activeVideo = shorts.getOrNull(pagerState.settledPage) ?: shorts.first()
+
+                // Prefetch next 2 Shorts thumbnails so swiping never flashes blank
+                LaunchedEffect(pagerState.settledPage, shorts.size) {
+                    for (offset in 1..2) {
+                        val next = shorts.getOrNull(pagerState.settledPage + offset) ?: continue
+                        if (next.thumbnailUrl.isNotBlank()) {
+                            context.imageLoader.enqueue(
+                                ImageRequest.Builder(context)
+                                    .data(next.thumbnailUrl)
+                                    .build()
+                            )
+                        }
+                    }
+                }
+
+                // Persistent single WebView behind the pager UI — NEVER torn down while swiping!
+                if (activeVideo.isEmbeddable) {
+                    YouTubeIFramePlayer(
+                        videoId = activeVideo.id,
+                        startSeconds = 0L,
+                        controller = sharedController,
+                        reloadKey = 0,
+                        onProgress = { _, _ -> },
+                        onEnded = {
+                            sharedController.seekTo(0)
+                            sharedController.play()
+                        },
+                        onError = { _ -> },
+                        onSingleTapOverlay = { sharedController.togglePlayPause() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (pagerState.isScrollInProgress || !sharedController.isReady || sharedController.isTransitioning) 0f else 1f
+                            }
+                    )
+                }
 
                 VerticalPager(
                     state = pagerState,
@@ -112,20 +163,34 @@ fun PhoneShortsScreen(
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     val video = shorts[page]
-                    val isSettledActive = pagerState.settledPage == page
-                    ShortVideoPage(
+                    val showThumbnail = pagerState.isScrollInProgress ||
+                        pagerState.settledPage != page ||
+                        !sharedController.isReady ||
+                        sharedController.isTransitioning
+                    ShortVideoOverlayPage(
                         video = video,
-                        isActive = isSettledActive,
+                        showThumbnail = showThumbnail,
+                        isPaused = pagerState.settledPage == page && sharedController.isPaused && !pagerState.isScrollInProgress,
                         onLikeToggle = { onLikeToggle(video) },
                         onSaveToggle = { onSaveToggle(video) },
                         onShare = { onShare(video) },
-                        onOpenInYouTube = { onOpenInYouTube(video) }
+                        onTogglePlayPause = { sharedController.togglePlayPause() }
+                    )
+                }
+
+                if (sharedController.isBuffering && !pagerState.isScrollInProgress && activeVideo.isEmbeddable) {
+                    CircularProgressIndicator(
+                        color = MyTubeRed,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .align(Alignment.Center)
                     )
                 }
             }
         }
 
-        // Top Shorts Header Overlay
+        // Clean Shorts Top Header Overlay (Captions CC + Refresh; NO YouTube logo)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -134,7 +199,7 @@ fun PhoneShortsScreen(
                         colors = listOf(Color(0xB8000000), Color.Transparent)
                     )
                 )
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -165,54 +230,79 @@ fun PhoneShortsScreen(
                     )
                 }
             }
-            IconButton(
-                onClick = { onLoadShorts(true) },
-                modifier = Modifier.testTag("shorts_refresh_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = "Refresh Shorts",
-                    tint = Color.White
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { sharedController.toggleCaptions() },
+                    modifier = Modifier.testTag("shorts_captions_button")
+                ) {
+                    Icon(
+                        imageVector = if (sharedController.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
+                        contentDescription = if (sharedController.captionsEnabled) "Turn off captions" else "Turn on captions",
+                        tint = if (sharedController.captionsEnabled) MyTubeRed else Color.White
+                    )
+                }
+                IconButton(
+                    onClick = { onLoadShorts(true) },
+                    modifier = Modifier.testTag("shorts_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Refresh Shorts",
+                        tint = Color.White
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ShortVideoPage(
+private fun ShortVideoOverlayPage(
     video: VideoItem,
-    isActive: Boolean,
+    showThumbnail: Boolean,
+    isPaused: Boolean,
     onLikeToggle: () -> Unit,
     onSaveToggle: () -> Unit,
     onShare: () -> Unit,
-    onOpenInYouTube: () -> Unit
+    onTogglePlayPause: () -> Unit
 ) {
-    val controller = remember(video.id) { YouTubePlayerController() }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        if (isActive && video.isEmbeddable) {
-            YouTubeIFramePlayer(
-                videoId = video.id,
-                startSeconds = 0L,
-                controller = controller,
-                reloadKey = 0,
-                onProgress = { _, _ -> },
-                onEnded = { controller.seekBy(-video.durationSeconds.coerceAtLeast(1L)) },
-                onError = { _ -> },
-                modifier = Modifier.fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onTogglePlayPause
             )
-        } else {
+    ) {
+        if (showThumbnail) {
             AsyncImage(
                 model = video.thumbnailUrl,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        AnimatedVisibility(
+            visible = isPaused,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(68.dp)
+                    .background(Color(0x88000000), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = "Paused",
+                    tint = Color.White,
+                    modifier = Modifier.size(40.dp)
+                )
+            }
         }
 
         // Bottom readability scrim & video metadata
@@ -264,7 +354,7 @@ private fun ShortVideoPage(
             }
         }
 
-        // Right-side vertical action rail
+        // Right-side vertical action rail (Like / Save / Share — zero YouTube clutter)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -291,12 +381,6 @@ private fun ShortVideoPage(
                 label = "Share",
                 onClick = onShare,
                 testTag = "short_share_${video.id}"
-            )
-            ShortRailAction(
-                icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                label = "YouTube",
-                onClick = onOpenInYouTube,
-                testTag = "short_youtube_${video.id}"
             )
         }
     }

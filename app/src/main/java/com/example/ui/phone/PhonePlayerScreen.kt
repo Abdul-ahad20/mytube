@@ -38,23 +38,23 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +63,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,6 +95,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.core.model.VideoItem
 import com.example.core.util.FormatUtils
 import com.example.ui.PlayerUiState
@@ -129,17 +133,32 @@ fun PhonePlayerScreen(
     val video = state.activeVideo ?: return
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val controller = remember(video.id) { YouTubePlayerController() }
+    // Keep ONE warm controller/WebView instance across video changes for instant YouTube-style switching!
+    val controller = remember { YouTubePlayerController() }
     var descriptionExpanded by remember(video.id) { mutableStateOf(false) }
 
     // Double-tap seek visual feedback state (accumulates rapid taps: -10s, -20s, +10s, +20s...)
     var seekFeedbackDelta by remember { mutableLongStateOf(0L) }
     var seekFeedbackVersion by remember { mutableIntStateOf(0) }
 
-    // Fullscreen overlay & swipe-up in-app "More Videos / Up Next" tray state
-    var showFullscreenOverlay by remember(state.isFullscreen) { mutableStateOf(state.isFullscreen) }
+    // Unified clean MyTube player overlay state (works identically in portrait and landscape fullscreen)
+    var showOverlay by remember { mutableStateOf(true) }
     var showSwipeSuggestions by remember(video.id) { mutableStateOf(false) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubValue by remember { mutableFloatStateOf(0f) }
+
+    // Prefetch thumbnails of top related videos for zero-flicker instant transitions
+    LaunchedEffect(state.relatedVideos) {
+        state.relatedVideos.take(4).forEach { rel ->
+            if (rel.thumbnailUrl.isNotBlank()) {
+                val req = ImageRequest.Builder(context)
+                    .data(rel.thumbnailUrl)
+                    .build()
+                context.imageLoader.enqueue(req)
+            }
+        }
+    }
 
     val triggerDoubleTapSeekFeedback: (Long) -> Unit = { delta ->
         val sameDirection = (seekFeedbackDelta < 0L && delta < 0L) || (seekFeedbackDelta > 0L && delta > 0L)
@@ -154,24 +173,22 @@ fun PhonePlayerScreen(
         }
     }
 
-    // Automatically cover YouTube's end-screen / pause "More Videos" strip with MyTube's own
-    // in-app suggestions carousel so every suggested video plays right inside MyTube.
+    LaunchedEffect(video.id) {
+        showOverlay = true
+        overlayInteractionTick++
+    }
+
+    // Auto-hide controls while playing after 3.2s; keep visible when paused, ended, or scrubbing
+    LaunchedEffect(showOverlay, controller.isPlaying, isScrubbing, showSwipeSuggestions, overlayInteractionTick) {
+        if (showOverlay && controller.isPlaying && !isScrubbing && !showSwipeSuggestions) {
+            delay(3200)
+            showOverlay = false
+        }
+    }
+
     LaunchedEffect(controller.hasEnded) {
         if (controller.hasEnded) {
-            showSwipeSuggestions = true
-        }
-    }
-
-    LaunchedEffect(controller.isPaused, state.isFullscreen) {
-        if (controller.isPaused && state.isFullscreen) {
-            showSwipeSuggestions = true
-        }
-    }
-
-    LaunchedEffect(state.isFullscreen, showFullscreenOverlay, showSwipeSuggestions, overlayInteractionTick) {
-        if (state.isFullscreen && showFullscreenOverlay && !showSwipeSuggestions) {
-            delay(3500)
-            showFullscreenOverlay = false
+            showOverlay = true
         }
     }
 
@@ -205,12 +222,20 @@ fun PhonePlayerScreen(
         }
     }
 
+    val controlsVisible = (showOverlay || controller.isPaused || controller.hasEnded || !controller.isReady) &&
+        !showSwipeSuggestions &&
+        state.playbackError == null &&
+        video.isEmbeddable
+
+    val totalDurationSec = (controller.durationSeconds.takeIf { it > 0L } ?: video.durationSeconds).coerceAtLeast(0L)
+    val effectiveCurSec = if (isScrubbing) scrubValue.toLong() else controller.currentSeconds.coerceIn(0L, totalDurationSec.takeIf { it > 0L } ?: Long.MAX_VALUE)
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Video Player Surface
+        // Video Player Surface (16:9 in Portrait, full-screen in Landscape)
         Box(
             modifier = if (state.isFullscreen) {
                 Modifier
@@ -232,7 +257,7 @@ fun PhonePlayerScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = state.playbackError ?: "This video can only be played inside the official YouTube app.",
+                        text = state.playbackError ?: "Embedding is disabled by the video owner.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White
                     )
@@ -251,15 +276,16 @@ fun PhonePlayerScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Retry", color = Color.White)
                             }
-                        }
-                        Button(
-                            onClick = { onOpenInYouTube(video) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
-                            modifier = Modifier.testTag("player_fallback_youtube_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open in YouTube")
+                        } else {
+                            Button(
+                                onClick = { onOpenInYouTube(video) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
+                                modifier = Modifier.testTag("player_fallback_youtube_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Watch externally")
+                            }
                         }
                     }
                 }
@@ -275,19 +301,21 @@ fun PhonePlayerScreen(
                     onCustomFullscreenChanged = onToggleFullscreen,
                     onDoubleTapSeek = triggerDoubleTapSeekFeedback,
                     onSingleTapOverlay = {
-                        if (state.isFullscreen) {
-                            if (showSwipeSuggestions) {
-                                showSwipeSuggestions = false
-                            } else {
-                                showFullscreenOverlay = !showFullscreenOverlay
-                            }
-                            overlayInteractionTick++
+                        if (showSwipeSuggestions) {
+                            showSwipeSuggestions = false
+                        } else {
+                            showOverlay = !showOverlay
                         }
+                        overlayInteractionTick++
                     },
                     onSwipeUp = {
-                        showSwipeSuggestions = true
-                        showFullscreenOverlay = false
-                        overlayInteractionTick++
+                        if (state.isFullscreen) {
+                            showSwipeSuggestions = true
+                            showOverlay = false
+                            overlayInteractionTick++
+                        } else {
+                            onToggleFullscreen(true)
+                        }
                     },
                     onSwipeDown = {
                         if (showSwipeSuggestions) {
@@ -301,11 +329,28 @@ fun PhonePlayerScreen(
                 )
             }
 
+            // Smooth thumbnail cover while buffering/switching so there is ZERO black or stale-frame flash
+            androidx.compose.animation.AnimatedVisibility(
+                visible = (!controller.isReady || controller.isTransitioning || controller.hasEnded) && state.playbackError == null && video.isEmbeddable,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Clean buffering spinner
             if (controller.isBuffering && state.playbackError == null && video.isEmbeddable) {
                 CircularProgressIndicator(
                     color = MyTubeRed,
+                    strokeWidth = 3.dp,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(40.dp)
                         .align(Alignment.Center)
                 )
             }
@@ -323,33 +368,17 @@ fun PhonePlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(Color(0x99000000), Color.Transparent)
-                            )
-                        )
+                        .background(Brush.horizontalGradient(listOf(Color(0x99000000), Color.Transparent)))
                         .testTag("seek_feedback_rewind"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        color = Color(0xCC0D0D12),
-                        shape = RoundedCornerShape(99.dp)
-                    ) {
+                    Surface(color = Color(0xCC0D0D12), shape = RoundedCornerShape(99.dp)) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.FastRewind,
-                                contentDescription = "Rewind",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Text(
-                                text = "${seekFeedbackDelta} sec",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
+                            Icon(Icons.Filled.FastRewind, contentDescription = "Rewind", tint = Color.White, modifier = Modifier.size(26.dp))
+                            Text("${seekFeedbackDelta}s", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
                         }
                     }
                 }
@@ -368,261 +397,296 @@ fun PhonePlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, Color(0x99000000))
-                            )
-                        )
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0x99000000))))
                         .testTag("seek_feedback_forward"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        color = Color(0xCC0D0D12),
-                        shape = RoundedCornerShape(99.dp)
-                    ) {
+                    Surface(color = Color(0xCC0D0D12), shape = RoundedCornerShape(99.dp)) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.FastForward,
-                                contentDescription = "Forward",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Text(
-                                text = "+${seekFeedbackDelta} sec",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
+                            Icon(Icons.Filled.FastForward, contentDescription = "Forward", tint = Color.White, modifier = Modifier.size(26.dp))
+                            Text("+${seekFeedbackDelta}s", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
                         }
                     }
                 }
             }
 
-            // Fullscreen landscape top & bottom translucent overlay bars
-            if (state.isFullscreen) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showFullscreenOverlay && !showSwipeSuggestions,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.TopCenter)
+            // Unified Clean MyTube Overlay (Top: Back + Autoplay ON/OFF + Captions CC | Center: Play/Pause/±10s | Bottom: Time + Seekbar + Fullscreen)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Color.Black.copy(alpha = if (controller.isPaused || controller.hasEnded) 0.45f else 0.25f)
+                        )
                 ) {
+                    // Top Overlay Bar — Back button on left; Autoplay ON/OFF + Captions (CC) on right (exact YouTube Mobile layout!)
                     Row(
                         modifier = Modifier
+                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color(0xD9000000), Color.Transparent)
-                                )
-                            )
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .background(Brush.verticalGradient(listOf(Color(0xD9000000), Color.Transparent)))
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(
-                            onClick = { onToggleFullscreen(false) },
-                            modifier = Modifier.testTag("fullscreen_back_button")
+                            onClick = {
+                                if (state.isFullscreen) onToggleFullscreen(false) else onBack()
+                            },
+                            modifier = Modifier.testTag(if (state.isFullscreen) "fullscreen_back_button" else "player_back_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Exit fullscreen",
+                                contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Back",
                                 tint = Color.White
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = video.title,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${video.channelTitle}  •  Double-tap ±10s  •  Swipe up for more videos",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        if (state.isFullscreen) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = video.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = video.channelTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                        AutoplayTogglePill(
+                        // Autoplay ON/OFF switch pill RIGHT next to Captions (CC) button!
+                        AutoplayTopToggle(
                             enabled = state.autoplayEnabled,
-                            onDarkSurface = true,
                             onToggle = {
                                 onToggleAutoplay(!state.autoplayEnabled)
                                 overlayInteractionTick++
                             },
-                            testTag = "fullscreen_autoplay_toggle"
+                            testTag = "player_autoplay_toggle"
                         )
-                        Surface(
-                            color = Color(0xCC1C1C24),
-                            shape = RoundedCornerShape(99.dp),
+                        IconButton(
                             onClick = {
-                                showSwipeSuggestions = true
+                                controller.toggleCaptions()
                                 overlayInteractionTick++
                             },
-                            modifier = Modifier.testTag("fullscreen_suggestions_button")
+                            modifier = Modifier.testTag("player_captions_button")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowUp,
-                                    contentDescription = "More videos",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "More Videos",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
-                                )
-                            }
+                            Icon(
+                                imageVector = if (controller.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
+                                contentDescription = if (controller.captionsEnabled) "Turn off captions" else "Turn on captions",
+                                tint = if (controller.captionsEnabled) MyTubeRed else Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
                         }
                     }
-                }
 
-                // Bottom quick controls in landscape fullscreen + swipe-up hint handle
-                if (state.playbackError == null && video.isEmbeddable) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showFullscreenOverlay && !showSwipeSuggestions,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color(0xE6000000))
-                                    )
-                                )
+                    // Center Transport Controls (Rewind 10s • Play/Pause/Replay • Forward 10s)
+                    if (!controller.isBuffering || !controller.isPlaying) {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(24.dp)
                         ) {
-                            Row(
+                            IconButton(
+                                onClick = {
+                                    controller.seekBy(-10)
+                                    triggerDoubleTapSeekFeedback(-10)
+                                    overlayInteractionTick++
+                                },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .size(48.dp)
+                                    .background(Color(0x66000000), CircleShape)
+                                    .testTag("player_rewind_10_button")
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            controller.seekBy(-10)
-                                            triggerDoubleTapSeekFeedback(-10)
-                                            overlayInteractionTick++
-                                        },
-                                        modifier = Modifier.testTag("fullscreen_rewind_10_button")
-                                    ) {
-                                        Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White)
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            controller.togglePlayPause()
-                                            overlayInteractionTick++
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (controller.isPlaying) "Pause" else "Play",
-                                            tint = Color.White
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            controller.seekBy(10)
-                                            triggerDoubleTapSeekFeedback(10)
-                                            overlayInteractionTick++
-                                        },
-                                        modifier = Modifier.testTag("fullscreen_forward_10_button")
-                                    ) {
-                                        Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
-                                    }
-                                    val cur = FormatUtils.formatDuration(controller.currentSeconds).ifBlank { "0:00" }
-                                    val dur = FormatUtils.formatDuration(controller.durationSeconds.takeIf { it > 0 } ?: video.durationSeconds)
-                                    if (dur.isNotBlank()) {
-                                        Text(
-                                            text = "$cur / $dur",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White.copy(alpha = 0.88f),
-                                            modifier = Modifier.padding(start = 6.dp)
-                                        )
-                                    }
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            controller.toggleMute()
-                                            overlayInteractionTick++
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (controller.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                                            contentDescription = if (controller.isMuted) "Unmute" else "Mute",
-                                            tint = Color.White
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onToggleFullscreen(false) },
-                                        modifier = Modifier.testTag("fullscreen_exit_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.FullscreenExit,
-                                            contentDescription = "Exit fullscreen",
-                                            tint = Color.White
-                                        )
-                                    }
-                                }
+                                Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White, modifier = Modifier.size(26.dp))
                             }
-                            // Subtle "Swipe up for more videos" pill handle at bottom center
-                            Row(
+                            IconButton(
+                                onClick = {
+                                    if (controller.hasEnded) {
+                                        onCancelAutoplay()
+                                        controller.seekTo(0)
+                                        controller.play()
+                                    } else {
+                                        controller.togglePlayPause()
+                                    }
+                                    overlayInteractionTick++
+                                },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showSwipeSuggestions = true }
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .size(60.dp)
+                                    .background(Color(0x99000000), CircleShape)
+                                    .testTag("player_play_pause_button")
                             ) {
+                                val icon = when {
+                                    controller.hasEnded -> Icons.Filled.Replay
+                                    controller.isPlaying -> Icons.Filled.Pause
+                                    else -> Icons.Filled.PlayArrow
+                                }
                                 Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowUp,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.78f),
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = icon,
+                                    contentDescription = if (controller.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(36.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Swipe up for more videos",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f)
-                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    controller.seekBy(10)
+                                    triggerDoubleTapSeekFeedback(10)
+                                    overlayInteractionTick++
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(Color(0x66000000), CircleShape)
+                                    .testTag("player_forward_10_button")
+                            ) {
+                                Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(26.dp))
                             }
                         }
                     }
-                }
-            } else {
-                // Portrait back button overlay
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .background(Color(0x66000000), CircleShape)
-                        .testTag("player_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White
-                    )
+
+                    // Bottom Overlay Bar: Timestamp (left) + Fullscreen Landscape Button (right, NO volume button!) + Red Seekbar
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val curStr = FormatUtils.formatDuration(effectiveCurSec).ifBlank { "0:00" }
+                            val durStr = FormatUtils.formatDuration(totalDurationSec)
+                            Text(
+                                text = if (durStr.isNotBlank()) "$curStr / $durStr" else curStr,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    onToggleFullscreen(!state.isFullscreen)
+                                    overlayInteractionTick++
+                                },
+                                modifier = Modifier.testTag("player_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                    contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen landscape",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        if (totalDurationSec > 0L) {
+                            Slider(
+                                value = effectiveCurSec.toFloat().coerceIn(0f, totalDurationSec.toFloat()),
+                                onValueChange = {
+                                    isScrubbing = true
+                                    scrubValue = it
+                                    overlayInteractionTick++
+                                },
+                                onValueChangeFinished = {
+                                    controller.seekTo(scrubValue.toLong())
+                                    isScrubbing = false
+                                    overlayInteractionTick++
+                                },
+                                valueRange = 0f..totalDurationSec.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MyTubeRed,
+                                    activeTrackColor = MyTubeRed,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                                    .testTag("player_seek_slider")
+                            )
+                        }
+                    }
                 }
             }
 
-            // Real YouTube-style Swipe-Up bottom "More Videos & Up Next" horizontal carousel
-            // Completely replaces YouTube's own end-screen/pause grid so every tap plays inside MyTube.
+            // Sleek compact Autoplay countdown pill when video ends and Autoplay is ON
+            val countdown = state.autoplayCountdownSec
+            val nextUp = state.relatedVideos.firstOrNull()
+            androidx.compose.animation.AnimatedVisibility(
+                visible = countdown != null && nextUp != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 48.dp)
+            ) {
+                if (countdown != null && nextUp != null) {
+                    Surface(
+                        color = Color(0xEC101018),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MyTubeRed.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AsyncImage(
+                                model = nextUp.thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(
+                                    text = "Up next in ${countdown}s",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MyTubeRed
+                                )
+                                Text(
+                                    text = nextUp.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = onCancelAutoplay) {
+                                Text("Cancel", color = Color.White.copy(alpha = 0.85f))
+                            }
+                            Button(
+                                onClick = {
+                                    onCancelAutoplay()
+                                    onRelatedVideoClick(nextUp)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MyTubeRed),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Play", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fullscreen Swipe-Up "Up Next" horizontal drawer (NO "More Videos" text, NO YouTube chrome!)
             var sheetDragAccumulator by remember { mutableFloatStateOf(0f) }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showSwipeSuggestions,
@@ -640,9 +704,7 @@ fun PhonePlayerScreen(
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (sheetDragAccumulator > 80f) {
-                                        showSwipeSuggestions = false
-                                    }
+                                    if (sheetDragAccumulator > 80f) showSwipeSuggestions = false
                                     sheetDragAccumulator = 0f
                                 },
                                 onVerticalDrag = { _, dragAmount ->
@@ -657,7 +719,6 @@ fun PhonePlayerScreen(
                             .fillMaxWidth()
                             .padding(top = 8.dp, bottom = 14.dp)
                     ) {
-                        // Drag handle pill
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
@@ -669,39 +730,20 @@ fun PhonePlayerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            val countdown = state.autoplayCountdownSec
-                            val headerText = when {
-                                countdown != null -> "Up next in ${countdown}s  •  More videos"
-                                controller.hasEnded -> "More videos on MyTube"
-                                else -> "More videos"
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = headerText,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
-                                )
-                                if (countdown != null) {
-                                    TextButton(
-                                        onClick = onCancelAutoplay,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("Cancel", color = MyTubeRed, style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "Up Next",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
                             IconButton(
                                 onClick = { showSwipeSuggestions = false },
                                 modifier = Modifier.testTag("close_swipe_suggestions_button")
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close more videos", tint = Color.White)
+                                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
                             }
                         }
 
@@ -709,25 +751,12 @@ fun PhonePlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(110.dp),
+                                    .height(100.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(color = MyTubeRed, modifier = Modifier.size(28.dp))
                             }
-                        } else if (state.relatedVideos.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(84.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Loading fresh recommendations...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.72f)
-                                )
-                            }
-                        } else {
+                        } else if (state.relatedVideos.isNotEmpty()) {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -754,86 +783,7 @@ fun PhonePlayerScreen(
             return@Column
         }
 
-        // Native quick transport bar (hidden when player has errored or embedding is disabled)
-        if (state.playbackError == null && video.isEmbeddable) {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                controller.seekBy(-10)
-                                triggerDoubleTapSeekFeedback(-10)
-                            },
-                            modifier = Modifier.testTag("player_rewind_10_button")
-                        ) {
-                            Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10 seconds", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        IconButton(onClick = { controller.togglePlayPause() }) {
-                            Icon(
-                                imageVector = if (controller.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (controller.isPlaying) "Pause" else "Play",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                controller.seekBy(10)
-                                triggerDoubleTapSeekFeedback(10)
-                            },
-                            modifier = Modifier.testTag("player_forward_10_button")
-                        ) {
-                            Icon(Icons.Filled.Forward10, contentDescription = "Forward 10 seconds", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        val cur = FormatUtils.formatDuration(controller.currentSeconds).ifBlank { "0:00" }
-                        val dur = FormatUtils.formatDuration(controller.durationSeconds.takeIf { it > 0 } ?: video.durationSeconds)
-                        if (dur.isNotBlank()) {
-                            Text(
-                                text = "$cur / $dur",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        AutoplayTogglePill(
-                            enabled = state.autoplayEnabled,
-                            onDarkSurface = false,
-                            onToggle = { onToggleAutoplay(!state.autoplayEnabled) },
-                            testTag = "player_autoplay_toggle"
-                        )
-                        IconButton(onClick = { controller.toggleMute() }) {
-                            Icon(
-                                imageVector = if (controller.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                                contentDescription = if (controller.isMuted) "Unmute" else "Mute",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        IconButton(
-                            onClick = { onToggleFullscreen(!state.isFullscreen) },
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Video Metadata + Action Row + Related Videos
+        // Video Metadata + Action Row + Up Next List (Portrait mode)
         LazyColumn(
             contentPadding = PaddingValues(bottom = 32.dp),
             modifier = Modifier
@@ -893,7 +843,7 @@ fun PhonePlayerScreen(
                             }
                             if (video.likeCount != null && video.likeCount > 0L) {
                                 Text(
-                                    text = "${FormatUtils.formatCompactCount(video.likeCount)} likes on YouTube",
+                                    text = "${FormatUtils.formatCompactCount(video.likeCount)} likes",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -903,7 +853,7 @@ fun PhonePlayerScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Horizontal Action Pills
+                    // Clean Action Pills (Like / Save / Share / Not Interested)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         item {
                             ActionPill(
@@ -929,14 +879,6 @@ fun PhonePlayerScreen(
                                 label = "Share",
                                 onClick = { onShare(video) },
                                 testTag = "player_share_button"
-                            )
-                        }
-                        item {
-                            ActionPill(
-                                icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                                label = "YouTube",
-                                onClick = { onOpenInYouTube(video) },
-                                testTag = "player_open_youtube_button"
                             )
                         }
                         item {
@@ -987,24 +929,12 @@ fun PhonePlayerScreen(
 
             item {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Up Next & Suggestions",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "Plays in MyTube",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    text = "Up Next",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                )
             }
 
             if (state.isLoadingRelated && state.relatedVideos.isEmpty()) {
@@ -1012,7 +942,7 @@ fun PhonePlayerScreen(
             } else if (state.relatedVideos.isEmpty()) {
                 item {
                     Text(
-                        text = "No closely related videos found right now. Try refreshing when connected to the API.",
+                        text = "No closely related videos found right now.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -1029,6 +959,40 @@ fun PhonePlayerScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoplayTopToggle(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(99.dp),
+        color = if (enabled) MyTubeRed.copy(alpha = 0.90f) else Color(0x991C1C24),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.3f else 0.25f)),
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (enabled) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                contentDescription = if (enabled) "Autoplay on" else "Autoplay off",
+                tint = Color.White,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (enabled) "Auto ON" else "Auto OFF",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1129,56 +1093,6 @@ private fun ActionPill(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onBackground
-            )
-        }
-    }
-}
-
-@Composable
-private fun AutoplayTogglePill(
-    enabled: Boolean,
-    onDarkSurface: Boolean,
-    onToggle: () -> Unit,
-    testTag: String
-) {
-    val bgColor = when {
-        enabled -> MyTubeRed.copy(alpha = if (onDarkSurface) 0.90f else 0.16f)
-        onDarkSurface -> Color(0xCC1C1C24)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val fgColor = when {
-        enabled && onDarkSurface -> Color.White
-        enabled -> MyTubeRed
-        onDarkSurface -> Color.White.copy(alpha = 0.78f)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val borderStroke = if (enabled && !onDarkSurface) {
-        BorderStroke(1.dp, MyTubeRed.copy(alpha = 0.45f))
-    } else null
-
-    Surface(
-        onClick = onToggle,
-        shape = RoundedCornerShape(99.dp),
-        color = bgColor,
-        border = borderStroke,
-        modifier = Modifier.testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (enabled) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                contentDescription = if (enabled) "Autoplay is on" else "Autoplay is off",
-                tint = fgColor,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = if (enabled) "Auto ON" else "Auto OFF",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = fgColor,
-                maxLines = 1
             )
         }
     }

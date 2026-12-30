@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -48,7 +49,11 @@ class YouTubePlayerController {
         internal set
     var isBuffering by mutableStateOf(true)
         internal set
+    var isTransitioning by mutableStateOf(false)
+        internal set
     var isMuted by mutableStateOf(false)
+        internal set
+    var captionsEnabled by mutableStateOf(false)
         internal set
     var currentSeconds by mutableLongStateOf(0L)
         internal set
@@ -88,6 +93,35 @@ class YouTubePlayerController {
         }
     }
 
+    fun loadVideoInstant(videoId: String, startSeconds: Long = 0L) {
+        if (!FormatUtils.isValidVideoId(videoId)) return
+        val safeStart = startSeconds.coerceAtLeast(0L)
+        isBuffering = true
+        isTransitioning = true
+        isPlaying = false
+        isPaused = false
+        hasEnded = false
+        currentSeconds = safeStart
+        durationSeconds = 0L
+        webView?.post {
+            webView?.evaluateJavascript(
+                "window.ytLoadVideo && window.ytLoadVideo('$videoId', $safeStart);",
+                null
+            )
+        }
+    }
+
+    fun toggleCaptions() {
+        val next = !captionsEnabled
+        captionsEnabled = next
+        webView?.post {
+            webView?.evaluateJavascript(
+                "window.ytSetCaptions && window.ytSetCaptions(${if (next) "true" else "false"});",
+                null
+            )
+        }
+    }
+
     fun toggleMute() {
         val next = !isMuted
         isMuted = next
@@ -104,8 +138,8 @@ class YouTubePlayerController {
 }
 
 /**
- * Container FrameLayout that listens for single-tap and double-tap gestures across the player
- * surface while letting every MotionEvent pass untouched to the underlying YouTube WebView.
+ * Container FrameLayout that handles single-tap, double-tap seek zones, and vertical swipe flings
+ * cleanly without relying on YouTube's built-in player chrome.
  */
 private class PlayerGestureFrameLayout(
     context: Context,
@@ -128,7 +162,7 @@ private class PlayerGestureFrameLayout(
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 latestOnSingleTap()
-                return false
+                return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -139,7 +173,7 @@ private class PlayerGestureFrameLayout(
                     ratio > 0.62f -> latestOnDoubleTapZone(10L)
                     else -> latestOnDoubleTapZone(0L) // Center zone = toggle play/pause
                 }
-                return false
+                return true
             }
 
             override fun onFling(
@@ -156,11 +190,7 @@ private class PlayerGestureFrameLayout(
                     kotlin.math.abs(diffY) > swipeThresholdPx &&
                     kotlin.math.abs(velocityY) > swipeVelocityThresholdPx
                 ) {
-                    if (diffY < 0f) {
-                        latestOnSwipeUp()
-                    } else {
-                        latestOnSwipeDown()
-                    }
+                    if (diffY < 0f) latestOnSwipeUp() else latestOnSwipeDown()
                     return true
                 }
                 return false
@@ -168,9 +198,13 @@ private class PlayerGestureFrameLayout(
         }
     )
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        gestureDetector.onTouchEvent(ev)
-        return super.dispatchTouchEvent(ev)
+    // Consume touch events so YouTube's internal iframe links ("YouTube" logo / "More videos")
+    // cannot hijack taps while our clean native MyTube overlay handles all controls.
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(event)
+        return true
     }
 }
 
@@ -217,15 +251,45 @@ fun YouTubeIFramePlayer(
         val cleanPkg = context.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "")
         "https://${cleanPkg.ifBlank { "mytube.app" }}"
     }
-    val loadTag = remember(safeVideoId, reloadKey) { "${safeVideoId}_$reloadKey" }
-    val safeStart = remember(safeVideoId, reloadKey) { startSeconds.coerceAtLeast(0L) }
-    val htmlContent = remember(safeVideoId, safeStart, originUrl, reloadKey) {
-        buildYouTubeIFrameHtml(safeVideoId, safeStart, originUrl)
+    val safeStart = startSeconds.coerceAtLeast(0L)
+    val initialReloadKey = remember { reloadKey }
+    val initialVideoId = remember { safeVideoId }
+    val initialStart = remember { safeStart }
+    val htmlContent = remember(originUrl, initialReloadKey) {
+        buildYouTubeIFrameHtml(initialVideoId, initialStart, originUrl)
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customViewRef by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var lastLoadedVideoId by remember { mutableStateOf(initialVideoId) }
+    var lastReloadKey by remember { mutableStateOf(reloadKey) }
+
+    // Instant in-place video switching via loadVideoById — NO WebView teardown/recreation!
+    LaunchedEffect(safeVideoId, reloadKey) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (reloadKey != lastReloadKey) {
+            lastReloadKey = reloadKey
+            lastLoadedVideoId = safeVideoId
+            controller.isReady = false
+            controller.isBuffering = true
+            controller.isPlaying = false
+            controller.isPaused = false
+            controller.hasEnded = false
+            controller.currentSeconds = safeStart
+            controller.durationSeconds = 0L
+            wv.loadDataWithBaseURL(
+                originUrl,
+                buildYouTubeIFrameHtml(safeVideoId, safeStart, originUrl),
+                "text/html",
+                "utf-8",
+                originUrl
+            )
+        } else if (safeVideoId != lastLoadedVideoId) {
+            lastLoadedVideoId = safeVideoId
+            controller.loadVideoInstant(safeVideoId, safeStart)
+        }
+    }
 
     // Pause audio/playback cleanly when the app goes to background or the screen stops
     DisposableEffect(lifecycleOwner, webViewRef) {
@@ -249,20 +313,14 @@ fun YouTubeIFramePlayer(
         }
     }
 
-    // Reset controller state & destroy WebView cleanly when switching videos or retrying
-    DisposableEffect(loadTag) {
-        controller.isReady = false
-        controller.isBuffering = true
-        controller.isPlaying = false
-        controller.isPaused = false
-        controller.hasEnded = false
-        controller.currentSeconds = safeStart
-        controller.durationSeconds = 0L
+    // Only destroy the warm WebView when the player screen itself leaves composition
+    DisposableEffect(Unit) {
         onDispose {
             customViewCallback?.onCustomViewHidden()
             customViewCallback = null
             customViewRef = null
             controller.webView = null
+            controller.isReady = false
             controller.isPlaying = false
             controller.isPaused = false
             controller.hasEnded = false
@@ -311,8 +369,8 @@ fun YouTubeIFramePlayer(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(android.graphics.Color.BLACK)
-                isFocusable = true
-                isFocusableInTouchMode = true
+                isFocusable = false
+                isFocusableInTouchMode = false
                 settings.apply {
                     javaScriptEnabled = true
                     javaScriptCanOpenWindowsAutomatically = false
@@ -342,6 +400,9 @@ fun YouTubeIFramePlayer(
                                 if (duration.isFinite() && duration > 0.0) {
                                     controller.durationSeconds = duration.toLong().coerceAtMost(864_000L)
                                 }
+                                if (controller.captionsEnabled) {
+                                    evaluateJavascript("window.ytSetCaptions && window.ytSetCaptions(true);", null)
+                                }
                             }
                         }
 
@@ -350,10 +411,12 @@ fun YouTubeIFramePlayer(
                             post {
                                 when (stateCode) {
                                     1 -> { // PLAYING
+                                        controller.isReady = true
                                         controller.isPlaying = true
                                         controller.isPaused = false
                                         controller.hasEnded = false
                                         controller.isBuffering = false
+                                        controller.isTransitioning = false
                                     }
                                     2 -> { // PAUSED
                                         controller.isPlaying = false
@@ -366,7 +429,13 @@ fun YouTubeIFramePlayer(
                                         controller.isPaused = false
                                         controller.hasEnded = true
                                         controller.isBuffering = false
+                                        controller.isTransitioning = false
                                         latestOnEnded()
+                                    }
+                                    5 -> { // CUED
+                                        controller.isReady = true
+                                        controller.isBuffering = false
+                                        controller.isTransitioning = false
                                     }
                                 }
                             }
@@ -388,12 +457,13 @@ fun YouTubeIFramePlayer(
                             post {
                                 controller.isPlaying = false
                                 controller.isBuffering = false
+                                controller.isTransitioning = false
                                 val msg = when (code) {
                                     2 -> "Invalid video parameter."
-                                    5 -> "The embedded player ran into an error. Try opening this video in YouTube."
+                                    5 -> "The embedded player ran into an error. Try retrying."
                                     100 -> "This video was removed or marked private."
-                                    101, 150, 152, 153 -> "Playback on external apps is disabled by the video owner. Open it in YouTube instead."
-                                    else -> "Unable to play video inside MyTube (error $code)."
+                                    101, 150, 152, 153 -> "Playback on external apps is disabled by the video owner."
+                                    else -> "Unable to play video right now (error $code)."
                                 }
                                 latestOnError(msg)
                             }
@@ -463,7 +533,6 @@ fun YouTubeIFramePlayer(
                             }
                             true
                         } else {
-                            // Block any non-HTTPS external scheme redirection
                             true
                         }
                     }
@@ -475,14 +544,13 @@ fun YouTubeIFramePlayer(
                     ) {
                         if (request?.isForMainFrame == true) {
                             controller.isBuffering = false
-                            latestOnError("Unable to load the video player. Check your connection or open in YouTube.")
+                            latestOnError("Unable to load the video player. Check your connection and retry.")
                         }
                     }
                 }
 
                 controller.webView = this
                 webViewRef = this
-                tag = loadTag
                 loadDataWithBaseURL(
                     originUrl,
                     htmlContent,
@@ -510,23 +578,6 @@ fun YouTubeIFramePlayer(
             val webView = webViewRef ?: container.getChildAt(0) as? WebView
             if (webView != null) {
                 controller.webView = webView
-                if (webView.tag != loadTag) {
-                    webView.tag = loadTag
-                    controller.isReady = false
-                    controller.isBuffering = true
-                    controller.isPlaying = false
-                    controller.isPaused = false
-                    controller.hasEnded = false
-                    controller.currentSeconds = safeStart
-                    controller.durationSeconds = 0L
-                    webView.loadDataWithBaseURL(
-                        originUrl,
-                        htmlContent,
-                        "text/html",
-                        "utf-8",
-                        originUrl
-                    )
-                }
             }
         }
     )
@@ -543,9 +594,12 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <meta name="referrer" content="strict-origin-when-cross-origin">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://*.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; img-src https://*.ytimg.com https://*.ggpht.com https://*.youtube.com data:; media-src https://*.googlevideo.com https://*.youtube.com blob:; connect-src https://*.youtube.com https://*.googlevideo.com https://*.googleapis.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://m.youtube.com; object-src 'none'; base-uri 'none';">
+          <link rel="preconnect" href="https://www.youtube.com">
+          <link rel="preconnect" href="https://www.googlevideo.com">
+          <link rel="preconnect" href="https://i.ytimg.com">
           <style>
             html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-            #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+            #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
           </style>
         </head>
         <body>
@@ -560,9 +614,12 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
             firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
 
             var player = null;
+            var playerReady = false;
+            var pendingLoad = null;
+            var captionsOn = false;
             var progressTimer = null;
             var readyTimer = setTimeout(function() {
-              if (!player && window.MyTubeBridge) {
+              if (!playerReady && window.MyTubeBridge) {
                 MyTubeBridge.onPlayerError(5);
               }
             }, 12000);
@@ -581,18 +638,38 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
               }
             }
 
+            function applyCaptions(enable) {
+              captionsOn = !!enable;
+              try {
+                if (!player || !playerReady) return;
+                if (enable) {
+                  if (player.loadModule) player.loadModule('captions');
+                  if (player.setOption) {
+                    var tracks = player.getOption ? player.getOption('captions', 'tracklist') : null;
+                    var lang = (tracks && tracks.length > 0 && tracks[0].languageCode) ? tracks[0].languageCode : 'en';
+                    player.setOption('captions', 'track', { languageCode: lang });
+                  }
+                } else {
+                  if (player.setOption) player.setOption('captions', 'track', {});
+                  if (player.unloadModule) player.unloadModule('captions');
+                }
+              } catch (_) {}
+            }
+
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
                 videoId: '$videoId',
                 playerVars: {
                   autoplay: 1,
-                  controls: 1,
+                  controls: 0,
+                  disablekb: 1,
                   enablejsapi: 1,
                   rel: 0,
                   iv_load_policy: 3,
                   modestbranding: 1,
                   playsinline: 1,
                   fs: 0,
+                  cc_load_policy: 0,
                   start: $startSeconds,
                   origin: '$safeOrigin',
                   widget_referrer: '$safeOrigin'
@@ -600,8 +677,15 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                 events: {
                   'onReady': function(e) {
                     clearReadyTimer();
+                    playerReady = true;
+                    if (pendingLoad) {
+                      var req = pendingLoad;
+                      pendingLoad = null;
+                      player.loadVideoById({ videoId: req.id, startSeconds: req.start || 0 });
+                    }
                     var dur = (e.target && e.target.getDuration) ? e.target.getDuration() : 0;
                     if (window.MyTubeBridge) MyTubeBridge.onPlayerReady(dur || 0);
+                    if (captionsOn) applyCaptions(true);
                     clearProgressTimer();
                     progressTimer = setInterval(function() {
                       try {
@@ -611,21 +695,33 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
                           }
                         }
                       } catch (_) {}
-                    }, 3000);
+                    }, 1000);
                   },
                   'onStateChange': function(e) {
                     clearReadyTimer();
+                    if (e.data === 1 && captionsOn) {
+                      setTimeout(function() { applyCaptions(true); }, 350);
+                    }
                     if (window.MyTubeBridge) MyTubeBridge.onStateChange(e.data);
                   },
                   'onError': function(e) {
                     clearReadyTimer();
-                    clearProgressTimer();
                     if (window.MyTubeBridge) MyTubeBridge.onPlayerError(e.data);
                   }
                 }
               });
             }
 
+            window.ytLoadVideo = function(id, startSec) {
+              try {
+                if (player && playerReady && player.loadVideoById) {
+                  player.loadVideoById({ videoId: id, startSeconds: startSec || 0 });
+                } else {
+                  pendingLoad = { id: id, start: startSec || 0 };
+                }
+              } catch (_) {}
+            };
+            window.ytSetCaptions = applyCaptions;
             window.ytPlay = function() { try { if (player && player.playVideo) player.playVideo(); } catch (_) {} };
             window.ytPause = function() { try { if (player && player.pauseVideo) player.pauseVideo(); } catch (_) {} };
             window.ytSeekTo = function(sec) { try { if (player && player.seekTo) player.seekTo(sec, true); } catch (_) {} };
@@ -646,6 +742,7 @@ private fun buildYouTubeIFrameHtml(videoId: String, startSeconds: Long, originUr
             window.ytSetVolume = function(v) { try { if (player && player.setVolume) player.setVolume(v); } catch (_) {} };
             window.ytDestroy = function() {
               clearProgressTimer();
+              playerReady = false;
               try { if (player && player.stopVideo) player.stopVideo(); } catch (_) {}
               try { if (player && player.destroy) player.destroy(); } catch (_) {}
               player = null;

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forward10
@@ -56,9 +57,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -864,7 +864,8 @@ private fun TvPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val video = state.activeVideo ?: return
-    val controller = remember(video.id) { YouTubePlayerController() }
+    // Reuse ONE warm controller/WebView across TV video switches for instant playback!
+    val controller = remember { YouTubePlayerController() }
     var showSuggestionsTray by remember(video.id) { mutableStateOf(false) }
     val firstSuggestionFocus = remember(video.id) { FocusRequester() }
     val playFocus = remember(video.id) { FocusRequester() }
@@ -1027,7 +1028,7 @@ private fun TvPlayerScreen(
                         tint = Color.White
                     )
                     Text(
-                        text = "Press Down for Up Next & More Videos  •  ◀ ▶ ±10s",
+                        text = "Press Down for Up Next  •  ◀ ▶ ±10s",
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White.copy(alpha = 0.92f)
                     )
@@ -1106,11 +1107,11 @@ private fun TvPlayerScreen(
                         OutlinedButton(onClick = { controller.seekBy(10) }) {
                             Icon(Icons.Filled.Forward10, contentDescription = null, tint = Color.White)
                         }
-                        OutlinedButton(onClick = { controller.toggleMute() }) {
+                        OutlinedButton(onClick = { controller.toggleCaptions() }) {
                             Icon(
-                                if (controller.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                                contentDescription = null,
-                                tint = Color.White
+                                if (controller.captionsEnabled) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaption,
+                                contentDescription = "Captions",
+                                tint = if (controller.captionsEnabled) MyTubeRed else Color.White
                             )
                         }
                         OutlinedButton(onClick = { onLikeToggle(video) }) {
@@ -1161,11 +1162,7 @@ private fun TvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val countdown = state.autoplayCountdownSec
-                        val headerText = when {
-                            countdown != null -> "Up Next in ${countdown}s • More Videos"
-                            controller.hasEnded -> "Up Next • More Videos on MyTube"
-                            else -> "Up Next & More Videos"
-                        }
+                        val headerText = if (countdown != null) "Up Next in ${countdown}s" else "Up Next"
                         Text(
                             text = headerText,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
